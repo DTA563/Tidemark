@@ -1,0 +1,37 @@
+# Planning & local notes (keep out of version control)
+Planning/
+planning/
+
+# Environment & secrets
+.env
+.env.*
+*.env
+!.env.example
+
+# Local tool & demo artifacts
+.aider-desk/
+.aider*
+skills-lock.json
+demos/
+
+# Rust / Tauri build artifacts
+target/
+**/*.rs.bk
+
+# Node / Frontend / Test artifacts
+node_modules/
+dist/
+.turbo/
+coverage/
+playwright-report/
+test-results/
+
+# Local SQLite databases & logs
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
