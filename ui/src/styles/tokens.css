@@ -1,0 +1,95 @@
+@import "tailwindcss";
+
+:root {
+  --ink-0: #070b10;
+  --ink-1: #0b1218;
+  --ink-2: #101a22;
+  --glass-1: rgba(16, 26, 34, 0.66);
+  --glass-2: rgba(20, 32, 42, 0.84);
+  --line: rgba(160, 220, 235, 0.14);
+  --line-hi: rgba(160, 220, 235, 0.28);
+  --text-1: #e9f3f6;
+  --text-2: #a9bec7;
+  --text-3: #7c919b;
+  --tide: #3dd6c6;
+  --tide-dim: #1e8f86;
+  --warn: #f2b14c;
+  --alert: #ff7a6b;
+  --ok: #7be0a4;
+  --r-1: 12px;
+  --r-2: 18px;
+  --blur-1: 18px;
+  --blur-2: 28px;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background-color: var(--ink-0);
+  background-image:
+    radial-gradient(60% 45% at 15% 10%, rgba(61, 214, 198, 0.12), transparent 70%),
+    radial-gradient(45% 40% at 88% 12%, rgba(242, 177, 76, 0.06), transparent 70%);
+  color: var(--text-1);
+  font-family: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.glass {
+  background: var(--glass-1);
+  backdrop-filter: blur(var(--blur-1)) saturate(140%);
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+.glass-popover {
+  background: var(--glass-2);
+  backdrop-filter: blur(var(--blur-2)) saturate(140%);
+  border: 1px solid var(--line-hi);
+  border-radius: var(--r-2);
+}
+
+.surface-solid {
+  background: var(--ink-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+}
+
+:focus-visible {
+  outline: 2px solid var(--tide);
+  outline-offset: 2px;
+}
+
+[data-reduce-transparency="true"] .glass,
+[data-reduce-transparency="true"] .glass-popover {
+  background: var(--ink-2);
+  backdrop-filter: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .glass,
+  .glass-popover,
+  .surface-solid {
+    background: Canvas;
+    color: CanvasText;
+    border-color: ButtonText;
+    backdrop-filter: none;
+  }
+}
