@@ -1,0 +1,10 @@
+[package]
+name = "ra-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ra-core = { path = "../ra-core" }
+ra-platform = { path = "../ra-platform" }
+ra-store = { path = "../ra-store" }

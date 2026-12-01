@@ -1,0 +1,9 @@
+[package]
+name = "ra-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ra-core = { path = "../ra-core" }
+thiserror.workspace = true
