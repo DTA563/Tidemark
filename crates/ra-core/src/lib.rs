@@ -14,9 +14,9 @@ pub use leak::{
     SuppressionContext,
 };
 pub use model::{
-    AccessLevel, AppGroup, AppHistory, AppTrend, Confidence, GroupedAppSnapshot, HistoryPoint,
-    HistoryRange, LeakAlert, ProcessSample, Pulse, PulseLevel, SystemHistoryPoint, SystemMemory,
-    SystemSnapshot,
+    AccessLevel, AppGroup, AppHistory, AppSettings, AppTrend, Confidence, GroupedAppSnapshot,
+    HistoryPoint, HistoryRange, LeakAlert, ProcessSample, Pulse, PulseLevel, Sensitivity,
+    SnoozedApp, SystemHistory, SystemHistoryPoint, SystemMemory, SystemSnapshot,
 };
 pub use replay::{
     parse_trace_csv, replay_trace_csv, AppReplayOutcome, ReplayError, ReplayMetrics, TraceRow,
@@ -206,6 +206,7 @@ mod tests {
         assert_eq!(detailed[0].publisher.as_deref(), Some("Publisher B"));
         assert_eq!(detailed[1].publisher.as_deref(), Some("Publisher A"));
         assert_eq!(HistoryRange::Hour1.duration_secs(), 3_600);
+        assert_eq!(HistoryRange::Hours6.duration_secs(), 21_600);
         assert_eq!(HistoryRange::Hours24.duration_secs(), 86_400);
         assert_eq!(HistoryRange::Days7.duration_secs(), 604_800);
         assert_eq!(HistoryRange::Days14.duration_secs(), 1_209_600);
@@ -222,11 +223,15 @@ mod tests {
         Pulse::export_all(&cfg).expect("Pulse bindings should export");
         LeakAlert::export_all(&cfg).expect("LeakAlert bindings should export");
         AppHistory::export_all(&cfg).expect("AppHistory bindings should export");
+        SystemHistory::export_all(&cfg).expect("SystemHistory bindings should export");
+        AppSettings::export_all(&cfg).expect("AppSettings bindings should export");
+        SnoozedApp::export_all(&cfg).expect("SnoozedApp bindings should export");
 
         let barrel = [
             "export type { AccessLevel } from \"./AccessLevel\";",
             "export type { AppGroup } from \"./AppGroup\";",
             "export type { AppHistory } from \"./AppHistory\";",
+            "export type { AppSettings } from \"./AppSettings\";",
             "export type { AppTrend } from \"./AppTrend\";",
             "export type { Confidence } from \"./Confidence\";",
             "export type { HistoryPoint } from \"./HistoryPoint\";",
@@ -234,6 +239,10 @@ mod tests {
             "export type { LeakAlert } from \"./LeakAlert\";",
             "export type { Pulse } from \"./Pulse\";",
             "export type { PulseLevel } from \"./PulseLevel\";",
+            "export type { Sensitivity } from \"./Sensitivity\";",
+            "export type { SnoozedApp } from \"./SnoozedApp\";",
+            "export type { SystemHistory } from \"./SystemHistory\";",
+            "export type { SystemHistoryPoint } from \"./SystemHistoryPoint\";",
             "export type { SystemMemory } from \"./SystemMemory\";",
             "",
         ]

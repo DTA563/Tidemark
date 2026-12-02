@@ -1,6 +1,7 @@
 export type { AccessLevel } from "./AccessLevel";
 export type { AppGroup } from "./AppGroup";
 export type { AppHistory } from "./AppHistory";
+export type { AppSettings } from "./AppSettings";
 export type { AppTrend } from "./AppTrend";
 export type { Confidence } from "./Confidence";
 export type { HistoryPoint } from "./HistoryPoint";
@@ -8,4 +9,8 @@ export type { HistoryRange } from "./HistoryRange";
 export type { LeakAlert } from "./LeakAlert";
 export type { Pulse } from "./Pulse";
 export type { PulseLevel } from "./PulseLevel";
+export type { Sensitivity } from "./Sensitivity";
+export type { SnoozedApp } from "./SnoozedApp";
+export type { SystemHistory } from "./SystemHistory";
+export type { SystemHistoryPoint } from "./SystemHistoryPoint";
 export type { SystemMemory } from "./SystemMemory";

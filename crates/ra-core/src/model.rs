@@ -129,6 +129,9 @@ pub enum HistoryRange {
     #[serde(rename = "1h")]
     #[ts(rename = "1h")]
     Hour1,
+    #[serde(rename = "6h")]
+    #[ts(rename = "6h")]
+    Hours6,
     #[serde(rename = "24h")]
     #[ts(rename = "24h")]
     Hours24,
@@ -144,6 +147,7 @@ impl HistoryRange {
     pub fn duration_secs(self) -> i64 {
         match self {
             Self::Hour1 => 3_600,
+            Self::Hours6 => 21_600,
             Self::Hours24 => 86_400,
             Self::Days7 => 604_800,
             Self::Days14 => 1_209_600,
@@ -174,13 +178,72 @@ pub struct AppHistory {
     pub points: Vec<HistoryPoint>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
 pub struct SystemHistoryPoint {
     pub ts: String,
+    #[ts(type = "number")]
     pub ts_unix_s: i64,
+    #[ts(type = "number")]
     pub commit_total: u64,
+    #[ts(type = "number")]
     pub commit_limit: u64,
+    #[ts(type = "number")]
     pub phys_total: u64,
+    #[ts(type = "number")]
     pub phys_avail: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct SystemHistory {
+    pub range: HistoryRange,
+    pub points: Vec<SystemHistoryPoint>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub enum Sensitivity {
+    Calm,
+    #[default]
+    Balanced,
+    Sensitive,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub onboarding_completed: bool,
+    pub start_with_windows: bool,
+    pub reduce_transparency: bool,
+    pub expert_mode: bool,
+    pub sensitivity: Sensitivity,
+    pub retention_days: u32,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            onboarding_completed: false,
+            start_with_windows: false,
+            reduce_transparency: false,
+            expert_mode: false,
+            sensitivity: Sensitivity::Balanced,
+            retention_days: 14,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct SnoozedApp {
+    pub app_key: String,
+    pub app_name: String,
+    pub until_ts: Option<String>,
+    pub mode: String,
 }
