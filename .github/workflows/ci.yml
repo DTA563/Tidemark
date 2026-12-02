@@ -41,6 +41,9 @@ jobs:
       - name: UI build
         run: npm --prefix ui run build
 
+      - name: Glass UI contrast check
+        run: node .agents/skills/glass-ui/scripts/contrast.mjs
+
       - name: Rust format check
         run: cargo fmt --check
 
