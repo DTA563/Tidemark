@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://dta563.github.io/Tidemark/sitemap.xml

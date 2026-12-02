@@ -1,0 +1,630 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tidemark — Windows Memory Leak Advisor</title>
+    <meta
+      name="description"
+      content="Tidemark watches Windows commit memory over time and tells you what's slowing your PC down in plain English. Open source, local-only, zero telemetry."
+    />
+    <link rel="canonical" href="https://dta563.github.io/Tidemark/" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect x='2.5' y='3.5' width='19' height='17' rx='5' fill='%23070B10' stroke='%23507685' stroke-width='1.5'/%3E%3Cline x1='5' y1='8.5' x2='19' y2='8.5' stroke='%23F2B14C' stroke-width='1.5' stroke-dasharray='2.5 2.5' stroke-linecap='round'/%3E%3Cpath d='M4.5 14.5C7.2 12.2 9.4 12.2 12 14.5C14.6 16.8 16.8 16.8 19.5 14.5' stroke='%233DD6C6' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E"
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Tidemark" />
+    <meta property="og:title" content="Tidemark — Tells you what's slowing your PC down" />
+    <meta
+      property="og:description"
+      content="Tells you what's slowing your PC down. Never changes anything without asking. Local-only Windows memory advisor with zero telemetry."
+    />
+    <meta property="og:url" content="https://dta563.github.io/Tidemark/" />
+    <link rel="stylesheet" href="styles.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "SoftwareApplication",
+            "name": "Tidemark",
+            "operatingSystem": "Windows 10, Windows 11",
+            "applicationCategory": "UtilitiesApplication",
+            "softwareVersion": "0.1.0",
+            "description": "Tells you what's slowing your PC down. Never changes anything without asking. A local, zero-telemetry Windows memory leak advisor.",
+            "downloadUrl": "https://github.com/DTA563/Tidemark/releases",
+            "license": "https://github.com/DTA563/Tidemark",
+            "author": {
+              "@type": "Person",
+              "name": "David Abe"
+            },
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            }
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Why doesn't Tidemark have a \"Clean RAM\" button or auto-kill apps?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Flushing working sets forces Windows to page data back in from disk, which makes your PC feel slower, not faster. Auto-killing processes risks unsaved work. Tidemark only observes and explains—you decide what to close."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Why might Windows SmartScreen warn on early GitHub releases?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "SmartScreen builds reputation per file hash and signer over time. Early unsigned or newly published binaries on GitHub Releases can trigger a reputation prompt. Every release publishes SHA-256 checksums and a CycloneDX SBOM, and signed Microsoft Store and winget packages launch with v1.0."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How much CPU and memory does Tidemark use itself?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Tidemark runs a headless Rust tray engine targeting under 0.5% average CPU and roughly 20–40 MB working set. The WebView2 window is created only when you open it and destroyed when you close to the tray."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "What data does Tidemark store, and how does it comply with privacy laws like the NDPA?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "What we collect: nothing. Tidemark makes zero network requests, uses no cookies or analytics, and stores process metrics locally in %LOCALAPPDATA%\\Tidemark\\data.db with configurable retention, CSV export, and one-click wipe—aligning with data minimization under the Nigeria Data Protection Act (NDPA) and similar frameworks."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Why does Tidemark track commit bytes instead of just Task Manager's working set?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Windows trims working set pages freely under memory pressure, which can hide a leak. Commit (private) bytes measure memory a process has promised to use—growing steadily when an app leaks, and pushing toward the system commit limit that causes out-of-memory failures."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to main content</a>
+
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand-link" href="index.html">
+          <svg
+            class="brand-mark"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+          >
+            <rect
+              class="mark-frame"
+              x="2.5"
+              y="3.5"
+              width="19"
+              height="17"
+              rx="5"
+              stroke-width="1.5"
+            />
+            <line
+              class="mark-hwm"
+              x1="5"
+              y1="8.5"
+              x2="19"
+              y2="8.5"
+              stroke-width="1.4"
+              stroke-dasharray="2.5 2.5"
+              stroke-linecap="round"
+            />
+            <path
+              class="mark-wave"
+              d="M4.5 14.5C7.2 12.2 9.4 12.2 12 14.5C14.6 16.8 16.8 16.8 19.5 14.5"
+              stroke-width="2"
+              stroke-linecap="round"
+            />
+          </svg>
+          <span>Tidemark</span>
+        </a>
+
+        <nav aria-label="Primary navigation">
+          <ul class="nav-list">
+            <li><a class="nav-link" href="#how-it-works">How it works</a></li>
+            <li><a class="nav-link" href="#trust">Trust &amp; privacy</a></li>
+            <li><a class="nav-link" href="#faq">Q&amp;A</a></li>
+            <li><a class="nav-link" href="privacy.html">Privacy</a></li>
+            <li><a class="nav-link" href="terms.html">Terms</a></li>
+          </ul>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero" aria-labelledby="hero-heading">
+        <div class="container hero-grid">
+          <div>
+            <p class="eyebrow">Windows 10 &amp; 11 · Local-Only Tray Advisor</p>
+            <h1 id="hero-heading" class="hero-title">
+              Tells you what's slowing your PC down. Never changes anything without asking.
+            </h1>
+            <p class="hero-lead">
+              Task Manager shows a snapshot. Tidemark watches commit memory over hours in the
+              system tray, groups multi-process apps together, and points out slow leaks in plain
+              language—without ever cleaning, boosting, or killing your apps.
+            </p>
+
+            <div class="cta-group">
+              <a
+                class="btn-primary"
+                href="https://github.com/DTA563/Tidemark/releases"
+                rel="noopener noreferrer"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span>Download on GitHub Releases</span>
+              </a>
+              <p class="cta-note">
+                Per-user Windows installer with SHA-256 checksums and SBOM. Microsoft Store &amp;
+                <code class="inline-code">winget</code> launch with signed v1.0.
+              </p>
+            </div>
+
+            <ul class="meta-facts" aria-label="Key safety facts">
+              <li>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="M5 13l4 4L19 7"
+                    stroke="#7BE0A4"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span>Standard user only (no admin prompt)</span>
+              </li>
+              <li>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="M5 13l4 4L19 7"
+                    stroke="#7BE0A4"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span>Zero network requests &amp; zero cookies</span>
+              </li>
+              <li>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="M5 13l4 4L19 7"
+                    stroke="#7BE0A4"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span>MIT / Apache-2.0 open source</span>
+              </li>
+            </ul>
+          </div>
+
+          <aside class="glass-panel instrument-card" aria-label="Tidemark Waterline preview">
+            <div class="instrument-header">
+              <div>
+                <p class="instrument-label">Waterline · Last 6 hours</p>
+                <p class="instrument-sentence">
+                  Commit rose 3.4 GB in the last 6h; peak 15.2 GB.
+                </p>
+              </div>
+              <span class="status-badge status-badge-warn">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="M12 9v4m0 4h.01M10.3 3.9 2.8 17a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span>Rising slowly</span>
+              </span>
+            </div>
+
+            <div class="waterline-frame">
+              <svg
+                class="waterline-svg"
+                viewBox="0 0 640 160"
+                role="img"
+                aria-label="Illustrative Tidemark Waterline chart showing system commit memory climbing steadily from 11.4 GB to 14.8 GB over 6 hours beneath a dashed amber high-water mark at 15.2 GB."
+              >
+                <defs>
+                  <linearGradient id="waterline-fill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#3DD6C6" stop-opacity="0.28" />
+                    <stop offset="100%" stop-color="#3DD6C6" stop-opacity="0.02" />
+                  </linearGradient>
+                </defs>
+                <line x1="12" y1="80" x2="628" y2="80" stroke="#253644" stroke-width="1" />
+                <line x1="12" y1="138" x2="628" y2="138" stroke="#253644" stroke-width="1" />
+                <line
+                  x1="12"
+                  y1="30"
+                  x2="628"
+                  y2="30"
+                  stroke="#F2B14C"
+                  stroke-width="1.5"
+                  stroke-dasharray="6 5"
+                />
+                <text
+                  x="624"
+                  y="22"
+                  text-anchor="end"
+                  fill="#F2B14C"
+                  font-size="12"
+                  font-family="Cascadia Mono, Consolas, ui-monospace, monospace"
+                >
+                  High-water 15.2 GB
+                </text>
+                <path
+                  d="M12,118 L74,114 L136,106 L198,101 L260,92 L322,84 L384,74 L446,65 L508,54 L570,44 L628,36 L628,138 L12,138 Z"
+                  fill="url(#waterline-fill)"
+                />
+                <path
+                  d="M12,118 L74,114 L136,106 L198,101 L260,92 L322,84 L384,74 L446,65 L508,54 L570,44 L628,36"
+                  fill="none"
+                  stroke="#3DD6C6"
+                  stroke-width="2.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <div class="axis-row mono">
+                <span>6h ago · 11.4 GB</span>
+                <span>Now · 14.8 GB</span>
+              </div>
+            </div>
+
+            <ul class="sample-apps" aria-label="Example grouped applications">
+              <li class="sample-app-row">
+                <div>
+                  <span class="sample-app-name">Browser</span>
+                  <span class="sample-app-sub">6 processes · background</span>
+                </div>
+                <div class="sample-app-metrics mono">
+                  <span>4.8 GB</span>
+                  <span class="status-badge status-badge-warn">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <path
+                        d="M12 19V5m0 0-5 5m5-5 5 5"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                    <span>+410 MB/h · Rising</span>
+                  </span>
+                </div>
+              </li>
+              <li class="sample-app-row">
+                <div>
+                  <span class="sample-app-name">Code Editor</span>
+                  <span class="sample-app-sub">3 processes · active</span>
+                </div>
+                <div class="sample-app-metrics mono">
+                  <span>1.9 GB</span>
+                  <span class="status-badge status-badge-ok">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <path
+                        d="M5 13l4 4L19 7"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                    <span>Steady</span>
+                  </span>
+                </div>
+              </li>
+            </ul>
+            <p class="preview-caption">
+              Illustrative Waterline preview. Tidemark shows direction and grouped blame so you can
+              decide what to restart or snooze.
+            </p>
+          </aside>
+        </div>
+      </section>
+
+      <section id="how-it-works" class="section" aria-labelledby="how-heading">
+        <div class="container">
+          <div class="section-header">
+            <p class="section-kicker">How it works</p>
+            <h2 id="how-heading" class="section-title">Calm measurement, never interference</h2>
+            <p class="section-desc">
+              Built as a lightweight Rust tray engine that watches direction over time instead of
+              panicking over momentary RAM spikes.
+            </p>
+          </div>
+
+          <ol class="steps-grid">
+            <li class="solid-card step-card">
+              <span class="step-num mono" aria-hidden="true">1</span>
+              <h3 class="card-title">Samples quietly in the tray</h3>
+              <p class="card-body">
+                Reads system and process commit memory every 10 seconds (30 seconds on battery or
+                idle) as a standard user, pausing automatically during fullscreen or quiet mode.
+              </p>
+            </li>
+
+            <li class="solid-card step-card">
+              <span class="step-num mono" aria-hidden="true">2</span>
+              <h3 class="card-title">Groups apps and checks slope</h3>
+              <p class="card-body">
+                Rolls multi-process apps—like browsers and Electron tools—into one clear row and
+                looks for sustained background growth rather than normal active work.
+              </p>
+            </li>
+
+            <li class="solid-card step-card">
+              <span class="step-num mono" aria-hidden="true">3</span>
+              <h3 class="card-title">Explains in plain English</h3>
+              <p class="card-body">
+                Shows one plain sentence, a Waterline chart, and options to inspect history, snooze,
+                or ignore an app. Nothing is ever modified or terminated without you.
+              </p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section id="trust" class="section" aria-labelledby="trust-heading">
+        <div class="container">
+          <div class="section-header">
+            <p class="section-kicker">Trust &amp; privacy</p>
+            <h2 id="trust-heading" class="section-title">Verifiable by design</h2>
+            <p class="section-desc">
+              A memory advisor should earn trust through restraint and inspectable builds, not bold
+              promises.
+            </p>
+          </div>
+
+          <div class="glass-panel trust-highlight">
+            <div>
+              <h3 class="trust-highlight-title">What we collect: nothing.</h3>
+              <p class="trust-highlight-sub">
+                No accounts, no telemetry, no analytics, and zero network requests in v1. Your
+                metrics live only in <code class="inline-code">%LOCALAPPDATA%\Tidemark\data.db</code>
+                with a 14-day default retention, CSV export, and one-click wipe.
+              </p>
+            </div>
+            <a class="btn-secondary" href="privacy.html">Read the Privacy Policy</a>
+          </div>
+
+          <div class="trust-grid">
+            <article class="solid-card trust-card">
+              <h3 class="card-title">Standard user privileges only</h3>
+              <p class="card-body">
+                Tidemark opens read-only <code class="inline-code">PROCESS_QUERY_LIMITED_INFORMATION</code>
+                handles and never requests administrator elevation, injects into processes, or hooks
+                the kernel.
+              </p>
+            </article>
+
+            <article class="solid-card trust-card">
+              <h3 class="card-title">Open source (MIT / Apache-2.0)</h3>
+              <p class="card-body">
+                The entire Rust backend, SQLite store, and Tauri interface are open for inspection on
+                GitHub, with <code class="inline-code">cargo-deny</code> checks keeping network
+                crates out of the dependency tree.
+              </p>
+            </article>
+
+            <article class="solid-card trust-card">
+              <h3 class="card-title">SHA-256 checksums &amp; SBOM</h3>
+              <p class="card-body">
+                Every GitHub Release ships with published SHA-256 hashes and a CycloneDX Software
+                Bill of Materials (SBOM) so you can verify the exact installer before running it.
+              </p>
+            </article>
+
+            <article class="solid-card trust-card">
+              <h3 class="card-title">Zero tracking on this site too</h3>
+              <p class="card-body">
+                This landing site sets zero cookies, loads zero third-party scripts or fonts, and
+                enforces strict <code class="inline-code">script-src 'none'</code> security
+                headers.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="faq" class="section" aria-labelledby="faq-heading">
+        <div class="container">
+          <div class="section-header">
+            <p class="section-kicker">Questions &amp; answers</p>
+            <h2 id="faq-heading" class="section-title">Honest answers before you install</h2>
+          </div>
+
+          <div class="faq-list">
+            <details class="faq-item">
+              <summary class="faq-summary">
+                <span>Why doesn't Tidemark have a "Clean RAM" button or auto-kill apps?</span>
+                <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="m6 9 6 6 6-6"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </summary>
+              <div class="faq-answer">
+                <p>
+                  Flushing working sets forces Windows to page data back in from disk, which makes
+                  your PC feel slower, not faster. Auto-killing processes risks losing unsaved
+                  work. Tidemark only observes and explains—you decide if and when to restart an
+                  app.
+                </p>
+              </div>
+            </details>
+
+            <details class="faq-item">
+              <summary class="faq-summary">
+                <span>Why might Windows SmartScreen warn on early GitHub releases?</span>
+                <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="m6 9 6 6 6-6"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </summary>
+              <div class="faq-answer">
+                <p>
+                  SmartScreen evaluates downloads by per-file reputation and signer history. Early
+                  or newly published installers on GitHub Releases can show a reputation prompt
+                  until reputation builds. Every release includes SHA-256 checksums and an SBOM,
+                  and signed Microsoft Store and <code class="inline-code">winget</code> packages
+                  launch with v1.0.
+                </p>
+              </div>
+            </details>
+
+            <details class="faq-item">
+              <summary class="faq-summary">
+                <span>How much CPU and memory does Tidemark use itself?</span>
+                <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="m6 9 6 6 6-6"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </summary>
+              <div class="faq-answer">
+                <p>
+                  The headless Rust tray engine is budgeted for under 0.5% average CPU and roughly
+                  20–40 MB working set. When you close the dashboard window, the WebView2 UI process
+                  is destroyed completely until you open it from the tray again.
+                </p>
+              </div>
+            </details>
+
+            <details class="faq-item">
+              <summary class="faq-summary">
+                <span>What data does Tidemark store, and how does it handle privacy (including NDPA)?</span>
+                <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="m6 9 6 6 6-6"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </summary>
+              <div class="faq-answer">
+                <p>
+                  What we collect: nothing. Tidemark makes zero network requests and has no accounts
+                  or telemetry. Process names, executable paths, and memory metrics stay on your PC
+                  in <code class="inline-code">%LOCALAPPDATA%\Tidemark\data.db</code> (14-day
+                  default retention, CSV export, one-click wipe). Because no data leaves your device
+                  or reaches our servers, Tidemark practices data minimization by design under
+                  principles aligned with the Nigeria Data Protection Act (NDPA) and global privacy
+                  standards.
+                </p>
+              </div>
+            </details>
+
+            <details class="faq-item">
+              <summary class="faq-summary">
+                <span>Why does Tidemark track commit bytes instead of just working set?</span>
+                <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="m6 9 6 6 6-6"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </summary>
+              <div class="faq-answer">
+                <p>
+                  Windows trims working set pages whenever other apps need RAM, which can mask a
+                  slow leak in Task Manager. Commit (private) bytes measure memory a process has
+                  committed to use—growing steadily when something leaks, and approaching the
+                  system commit limit is what causes real out-of-memory failures.
+                </p>
+              </div>
+            </details>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <p class="footer-meta">
+          Published by <strong>David Abe</strong> · Open source under MIT / Apache-2.0.
+        </p>
+        <nav aria-label="Footer navigation">
+          <ul class="footer-links">
+            <li>
+              <a
+                class="footer-link"
+                href="https://github.com/DTA563/Tidemark"
+                rel="noopener noreferrer"
+              >
+                GitHub
+              </a>
+            </li>
+            <li>
+              <a
+                class="footer-link"
+                href="https://github.com/DTA563/Tidemark/issues"
+                rel="noopener noreferrer"
+              >
+                Issues
+              </a>
+            </li>
+            <li>
+              <a
+                class="footer-link"
+                href="https://github.com/DTA563/Tidemark/security"
+                rel="noopener noreferrer"
+              >
+                Security
+              </a>
+            </li>
+            <li><a class="footer-link" href="privacy.html">Privacy Policy</a></li>
+            <li><a class="footer-link" href="terms.html">Terms</a></li>
+          </ul>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>
