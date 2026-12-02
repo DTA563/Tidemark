@@ -2,11 +2,71 @@
 
 mod engine;
 
-use engine::{resolve_db_path, Engine, DEFAULT_TOP_LIMIT, MAX_TOP_LIMIT};
-use ra_core::{AppHistory, HistoryRange, LeakAlert, Pulse};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use engine::{resolve_db_path, Engine, EventSink, DEFAULT_TOP_LIMIT, MAX_TOP_LIMIT};
+use ra_core::{AppHistory, AppSettings, HistoryRange, LeakAlert, Pulse, SnoozedApp, SystemHistory};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
 const MAX_APP_KEY_LEN: usize = 512;
 const MAX_SNOOZE_MINUTES: u32 = 43_200;
+const MIN_RETENTION_DAYS: u32 = 1;
+const MAX_RETENTION_DAYS: u32 = 90;
+
+struct DeferredTauriEventSink {
+    app: Mutex<Option<AppHandle>>,
+}
+
+impl DeferredTauriEventSink {
+    fn new() -> Self {
+        Self {
+            app: Mutex::new(None),
+        }
+    }
+
+    fn set_app(&self, handle: AppHandle) {
+        if let Ok(mut guard) = self.app.lock() {
+            *guard = Some(handle);
+        }
+    }
+
+    fn emit_if_main_visible<S: serde::Serialize + Clone>(&self, event: &str, payload: &S) {
+        let handle = self.app.lock().ok().and_then(|guard| guard.clone());
+        let Some(app) = handle else {
+            return;
+        };
+        if let Some(window) = app.get_webview_window("main") {
+            if window.is_visible().ok() == Some(true) {
+                let _ = window.emit(event, payload);
+            }
+        }
+    }
+}
+
+impl EventSink for DeferredTauriEventSink {
+    fn emit_pulse(&self, pulse: &Pulse) {
+        self.emit_if_main_visible("pulse", pulse);
+    }
+
+    fn emit_alert(&self, alert: &LeakAlert) {
+        self.emit_if_main_visible("alert", alert);
+    }
+}
+
+struct TrayState {
+    pause_item: MenuItem<tauri::Wry>,
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
 
 fn validate_limit(limit: Option<usize>) -> Result<usize, String> {
     let value = limit.unwrap_or(DEFAULT_TOP_LIMIT);
@@ -38,6 +98,15 @@ fn validate_snooze_minutes(minutes: u32) -> Result<u32, String> {
     Ok(minutes)
 }
 
+fn validate_settings(settings: &AppSettings) -> Result<(), String> {
+    if !(MIN_RETENTION_DAYS..=MAX_RETENTION_DAYS).contains(&settings.retention_days) {
+        return Err(format!(
+            "retentionDays must be between {MIN_RETENTION_DAYS} and {MAX_RETENTION_DAYS}"
+        ));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn get_pulse(state: tauri::State<'_, Engine>, limit: Option<usize>) -> Result<Pulse, String> {
     let limit = validate_limit(limit)?;
@@ -52,6 +121,14 @@ fn get_history(
 ) -> Result<AppHistory, String> {
     let validated_key = validate_app_key(&app_key)?;
     state.history(&validated_key, range)
+}
+
+#[tauri::command]
+fn get_system_history(
+    state: tauri::State<'_, Engine>,
+    range: HistoryRange,
+) -> Result<SystemHistory, String> {
+    state.system_history(range)
 }
 
 #[tauri::command]
@@ -72,9 +149,57 @@ fn ignore(state: tauri::State<'_, Engine>, app_key: String) -> Result<(), String
     state.ignore(&validated_key)
 }
 
+#[tauri::command]
+fn list_snoozes(state: tauri::State<'_, Engine>) -> Result<Vec<SnoozedApp>, String> {
+    state.list_snoozes()
+}
+
+#[tauri::command]
+fn clear_snooze(state: tauri::State<'_, Engine>, app_key: String) -> Result<(), String> {
+    let validated_key = validate_app_key(&app_key)?;
+    state.clear_snooze(&validated_key)
+}
+
+#[tauri::command]
+fn get_settings(state: tauri::State<'_, Engine>) -> Result<AppSettings, String> {
+    state.get_settings()
+}
+
+#[tauri::command]
+fn set_settings(state: tauri::State<'_, Engine>, settings: AppSettings) -> Result<(), String> {
+    validate_settings(&settings)?;
+    state.set_settings(settings)
+}
+
+#[tauri::command]
+fn export_csv(state: tauri::State<'_, Engine>) -> Result<String, String> {
+    state.export_csv()
+}
+
+#[tauri::command]
+fn wipe_data(state: tauri::State<'_, Engine>) -> Result<(), String> {
+    state.wipe_data()
+}
+
+#[tauri::command]
+fn set_paused(app: AppHandle, state: tauri::State<'_, Engine>, paused: bool) -> Result<(), String> {
+    state.set_paused(paused)?;
+    if let Some(tray) = app.try_state::<TrayState>() {
+        let label = if paused { "Resume" } else { "Pause 1 h" };
+        let _ = tray.pause_item.set_text(label);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn is_paused(state: tauri::State<'_, Engine>) -> Result<bool, String> {
+    state.is_paused()
+}
+
 fn main() {
     let db_path = resolve_db_path();
-    let engine = match Engine::start(&db_path) {
+    let event_sink = Arc::new(DeferredTauriEventSink::new());
+    let engine = match Engine::start_with_sink(&db_path, event_sink.clone()) {
         Ok(engine) => engine,
         Err(err) => {
             eprintln!("Tidemark failed to initialize memory engine: {err}");
@@ -82,14 +207,90 @@ fn main() {
         }
     };
 
+    let setup_sink = Arc::clone(&event_sink);
     let app = tauri::Builder::default()
         .manage(engine)
+        .setup(move |app| {
+            setup_sink.set_app(app.handle().clone());
+
+            let open_item = MenuItem::with_id(app, "open", "Open Tidemark", true, None::<&str>)?;
+            let pause_item =
+                MenuItem::with_id(app, "toggle_pause", "Pause 1 h", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open_item, &pause_item, &quit_item])?;
+
+            app.manage(TrayState {
+                pause_item: pause_item.clone(),
+            });
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .tooltip("Tidemark")
+                .menu(&menu)
+                .show_menu_on_left_click(false);
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            } else if let Ok(icon) =
+                tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))
+            {
+                tray_builder = tray_builder.icon(icon);
+            }
+
+            let pause_item_for_menu = pause_item;
+            tray_builder
+                .on_menu_event(move |app, event| match event.id.as_ref() {
+                    "open" => show_main_window(app),
+                    "toggle_pause" => {
+                        if let Some(engine) = app.try_state::<Engine>() {
+                            let currently_paused = engine.is_paused().unwrap_or(false);
+                            if currently_paused {
+                                if engine.set_paused(false).is_ok() {
+                                    let _ = pause_item_for_menu.set_text("Pause 1 h");
+                                }
+                            } else if engine.pause_for(Duration::from_secs(3_600)).is_ok() {
+                                let _ = pause_item_for_menu.set_text("Resume");
+                            }
+                        }
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_main_window(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             get_pulse,
             get_history,
+            get_system_history,
             list_alerts,
             snooze,
-            ignore
+            ignore,
+            list_snoozes,
+            clear_snooze,
+            get_settings,
+            set_settings,
+            export_csv,
+            wipe_data,
+            set_paused,
+            is_paused
         ])
         .run(tauri::generate_context!());
 
@@ -291,5 +492,140 @@ mod tests {
             .list_alerts()
             .expect("alerts after ignore")
             .is_empty());
+    }
+
+    #[test]
+    fn validates_settings_retention_bounds() {
+        let valid_min = AppSettings {
+            retention_days: MIN_RETENTION_DAYS,
+            ..AppSettings::default()
+        };
+        let valid_max = AppSettings {
+            retention_days: MAX_RETENTION_DAYS,
+            ..AppSettings::default()
+        };
+        let invalid_zero = AppSettings {
+            retention_days: 0,
+            ..AppSettings::default()
+        };
+        let invalid_over = AppSettings {
+            retention_days: MAX_RETENTION_DAYS + 1,
+            ..AppSettings::default()
+        };
+
+        assert!(validate_settings(&valid_min).is_ok());
+        assert!(validate_settings(&valid_max).is_ok());
+        assert!(validate_settings(&invalid_zero).is_err());
+        assert!(validate_settings(&invalid_over).is_err());
+    }
+
+    struct RecordingSink {
+        pulses: Mutex<Vec<Pulse>>,
+        alerts: Mutex<Vec<LeakAlert>>,
+    }
+
+    impl RecordingSink {
+        fn new() -> Self {
+            Self {
+                pulses: Mutex::new(Vec::new()),
+                alerts: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl EventSink for RecordingSink {
+        fn emit_pulse(&self, pulse: &Pulse) {
+            if let Ok(mut guard) = self.pulses.lock() {
+                guard.push(pulse.clone());
+            }
+        }
+
+        fn emit_alert(&self, alert: &LeakAlert) {
+            if let Ok(mut guard) = self.alerts.lock() {
+                guard.push(alert.clone());
+            }
+        }
+    }
+
+    #[test]
+    fn engine_handles_system_history_settings_snoozes_csv_pause_and_wipe() {
+        let temp = TempDbDir::new("full_engine");
+        let tick = Arc::new(Mutex::new(0));
+        let sink = Arc::new(RecordingSink::new());
+        let key = r"c:\apps\leaky_demo.exe|demo inc.";
+
+        let engine = Engine::start_with_source_and_sink(
+            LeakingSequenceSource {
+                tick: Arc::clone(&tick),
+            },
+            &temp.path,
+            Duration::from_millis(10),
+            2,
+            sink.clone(),
+        )
+        .expect("engine should start");
+
+        thread::sleep(Duration::from_millis(80));
+
+        let sys_hist = engine
+            .system_history(HistoryRange::Hours6)
+            .expect("system history");
+        assert_eq!(sys_hist.range, HistoryRange::Hours6);
+        assert!(!sys_hist.points.is_empty());
+
+        let pulse_count = sink.pulses.lock().expect("pulses").len();
+        assert!(pulse_count > 0, "expected pulse events from sampler ticks");
+
+        let defaults = engine.get_settings().expect("default settings");
+        assert_eq!(defaults, AppSettings::default());
+
+        let updated = AppSettings {
+            onboarding_completed: true,
+            start_with_windows: false,
+            reduce_transparency: true,
+            expert_mode: true,
+            sensitivity: ra_core::Sensitivity::Calm,
+            retention_days: 30,
+        };
+        engine.set_settings(updated.clone()).expect("set settings");
+        assert_eq!(engine.get_settings().expect("read settings"), updated);
+
+        engine.snooze(key, 60).expect("snooze");
+        let snoozes = engine.list_snoozes().expect("list snoozes");
+        assert_eq!(snoozes.len(), 1);
+        assert_eq!(snoozes[0].app_key, key);
+        assert_eq!(snoozes[0].mode, "snooze");
+
+        engine.clear_snooze(key).expect("clear snooze");
+        assert!(engine.list_snoozes().expect("empty snoozes").is_empty());
+
+        let csv = engine.export_csv().expect("export csv");
+        assert!(csv.starts_with("kind,ts,ts_unix_s,"));
+        assert!(csv.contains("system,"));
+        assert!(csv.contains("app,"));
+
+        assert!(!engine.is_paused().expect("initially unpaused"));
+        engine.set_paused(true).expect("pause");
+        assert!(engine.is_paused().expect("paused"));
+        let ticks_at_pause = *tick.lock().expect("tick");
+        thread::sleep(Duration::from_millis(50));
+        let ticks_after_pause = *tick.lock().expect("tick");
+        assert_eq!(ticks_at_pause, ticks_after_pause);
+
+        engine.set_paused(false).expect("resume");
+        assert!(!engine.is_paused().expect("resumed"));
+
+        engine
+            .pause_for(Duration::from_millis(5))
+            .expect("timed pause");
+        thread::sleep(Duration::from_millis(15));
+        assert!(!engine.is_paused().expect("timed pause expires"));
+
+        engine.wipe_data().expect("wipe data");
+        assert_eq!(
+            engine.get_settings().expect("settings reset"),
+            AppSettings::default()
+        );
+        assert!(engine.list_alerts().expect("alerts cleared").is_empty());
     }
 }

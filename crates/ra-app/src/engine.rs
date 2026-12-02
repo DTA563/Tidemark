@@ -1,16 +1,17 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ra_core::{
     build_pulse_with_analysis, evaluate_app_series, format_unix_utc, group_processes_detailed,
-    AppHistory, AppTrend, GroupedAppSnapshot, HistoryPoint, HistoryRange, LeakAlert, LeakSample,
-    PlatformError, ProcessSource, Pulse, RuleError, RuleSet, SuppressionContext, SystemSnapshot,
+    AppHistory, AppSettings, AppTrend, GroupedAppSnapshot, HistoryPoint, HistoryRange, LeakAlert,
+    LeakSample, PlatformError, ProcessSource, Pulse, RuleError, RuleSet, Sensitivity, SnoozedApp,
+    SuppressionContext, SystemHistory, SystemHistoryPoint, SystemSnapshot,
 };
-use ra_platform::WindowsProcessSource;
-use ra_store::{SnapshotBatch, Store, StoreError, DEFAULT_RETENTION_DAYS};
+use ra_platform::{is_quiet_or_fullscreen, WindowsProcessSource};
+use ra_store::{SnapshotBatch, Store, StoreError};
 use thiserror::Error;
 
 pub const DEFAULT_TOP_LIMIT: usize = 50;
@@ -46,10 +47,48 @@ struct LatestSnapshotState {
 
 type ForegroundHistory = HashMap<String, VecDeque<(i64, bool)>>;
 
+pub trait EventSink: Send + Sync {
+    fn emit_pulse(&self, pulse: &Pulse);
+    fn emit_alert(&self, alert: &LeakAlert);
+}
+
+#[cfg(test)]
+pub struct NoopEventSink;
+
+#[cfg(test)]
+impl EventSink for NoopEventSink {
+    fn emit_pulse(&self, _pulse: &Pulse) {}
+    fn emit_alert(&self, _alert: &LeakAlert) {}
+}
+
+#[derive(Default)]
+struct PauseState {
+    paused: bool,
+    until: Option<Instant>,
+}
+
+impl PauseState {
+    fn check_paused(&mut self) -> bool {
+        if !self.paused {
+            return false;
+        }
+        if let Some(deadline) = self.until {
+            if Instant::now() >= deadline {
+                self.paused = false;
+                self.until = None;
+                return false;
+            }
+        }
+        true
+    }
+}
+
 pub struct Engine {
     latest: Arc<RwLock<LatestSnapshotState>>,
     reader_store: Mutex<Store>,
     shutdown: Arc<(Mutex<bool>, Condvar)>,
+    pause_state: Arc<Mutex<PauseState>>,
+    settings_state: Arc<RwLock<AppSettings>>,
     sampler_thread: Option<JoinHandle<()>>,
 }
 
@@ -247,32 +286,76 @@ fn flush_pending_batches(
     Ok(())
 }
 
+fn rules_for_sensitivity(base: &RuleSet, sensitivity: Sensitivity) -> RuleSet {
+    let mut scaled = base.clone();
+    let factor = match sensitivity {
+        Sensitivity::Calm => 1.5_f64,
+        Sensitivity::Balanced => 1.0_f64,
+        Sensitivity::Sensitive => 0.7_f64,
+    };
+    if (factor - 1.0).abs() > f64::EPSILON {
+        scaled.default_rule.min_slope_bytes_per_hour =
+            ((scaled.default_rule.min_slope_bytes_per_hour as f64) * factor).round() as u64;
+        scaled.default_rule.min_growth_bytes =
+            ((scaled.default_rule.min_growth_bytes as f64) * factor).round() as u64;
+        for profile in &mut scaled.profiles {
+            if let Some(value) = profile.min_slope_bytes_per_hour {
+                profile.min_slope_bytes_per_hour = Some(((value as f64) * factor).round() as u64);
+            }
+            if let Some(value) = profile.min_growth_bytes {
+                profile.min_growth_bytes = Some(((value as f64) * factor).round() as u64);
+            }
+        }
+    }
+    scaled
+}
+
 impl Engine {
-    pub fn start(db_path: &Path) -> Result<Self, EngineError> {
+    pub fn start_with_sink(db_path: &Path, sink: Arc<dyn EventSink>) -> Result<Self, EngineError> {
         let source = WindowsProcessSource::new()?;
-        Self::start_with_source(source, db_path, SAMPLE_INTERVAL, FLUSH_EVERY_TICKS)
+        Self::start_with_source_and_sink(source, db_path, SAMPLE_INTERVAL, FLUSH_EVERY_TICKS, sink)
     }
 
+    #[cfg(test)]
     pub fn start_with_source<S: ProcessSource + Send + 'static>(
-        mut source: S,
+        source: S,
         db_path: &Path,
         sample_interval: Duration,
         flush_every_ticks: u32,
     ) -> Result<Self, EngineError> {
-        let rules = load_rules_for_db(db_path)?;
+        Self::start_with_source_and_sink(
+            source,
+            db_path,
+            sample_interval,
+            flush_every_ticks,
+            Arc::new(NoopEventSink),
+        )
+    }
+
+    pub fn start_with_source_and_sink<S: ProcessSource + Send + 'static>(
+        mut source: S,
+        db_path: &Path,
+        sample_interval: Duration,
+        flush_every_ticks: u32,
+        sink: Arc<dyn EventSink>,
+    ) -> Result<Self, EngineError> {
+        let base_rules = load_rules_for_db(db_path)?;
         let mut writer_store = Store::open(db_path)?;
         let reader_store = Store::open(db_path)?;
+        let initial_settings = writer_store.get_settings()?;
+        let effective_rules = rules_for_sensitivity(&base_rules, initial_settings.sensitivity);
         let db_high_water = writer_store.latest_high_water_commit(0)?;
 
         let initial_snapshot = source.sample()?;
         let initial_batch = snapshot_to_batch(&initial_snapshot);
 
         writer_store.record_batches(std::slice::from_ref(&initial_batch))?;
-        let _ = writer_store.apply_retention(initial_snapshot.ts_unix_s, DEFAULT_RETENTION_DAYS)?;
+        let _ = writer_store
+            .apply_retention(initial_snapshot.ts_unix_s, initial_settings.retention_days)?;
 
         let mut fg_history = ForegroundHistory::new();
         let cutoff = initial_snapshot.ts_unix_s.saturating_sub(
-            i64::from(rules.default_rule.window_minutes)
+            i64::from(effective_rules.default_rule.window_minutes)
                 .saturating_mul(60)
                 .saturating_mul(2),
         );
@@ -283,8 +366,10 @@ impl Engine {
             &initial_batch.apps,
             &fg_history,
             &mut writer_store,
-            &rules,
+            &effective_rules,
         );
+        let known_alert_ids: HashSet<String> =
+            active_alerts.iter().map(|alert| alert.id.clone()).collect();
 
         let (initial_pulse, high_water_commit) = build_pulse_with_analysis(
             &initial_snapshot,
@@ -306,9 +391,13 @@ impl Engine {
         }));
 
         let shutdown = Arc::new((Mutex::new(false), Condvar::new()));
+        let pause_state = Arc::new(Mutex::new(PauseState::default()));
+        let settings_state = Arc::new(RwLock::new(initial_settings));
 
         let thread_latest = Arc::clone(&latest);
         let thread_shutdown = Arc::clone(&shutdown);
+        let thread_pause = Arc::clone(&pause_state);
+        let thread_settings = Arc::clone(&settings_state);
         let initial_ts = initial_snapshot.ts_unix_s;
         let flush_threshold = flush_every_ticks.max(1);
 
@@ -318,10 +407,14 @@ impl Engine {
                 Self::run_sampler_loop(
                     source,
                     writer_store,
-                    rules,
+                    base_rules,
                     fg_history,
                     thread_latest,
                     thread_shutdown,
+                    thread_pause,
+                    thread_settings,
+                    sink,
+                    known_alert_ids,
                     sample_interval,
                     flush_threshold,
                     initial_ts,
@@ -333,6 +426,8 @@ impl Engine {
             latest,
             reader_store: Mutex::new(reader_store),
             shutdown,
+            pause_state,
+            settings_state,
             sampler_thread: Some(handle),
         })
     }
@@ -341,19 +436,20 @@ impl Engine {
     fn run_sampler_loop<S: ProcessSource>(
         mut source: S,
         mut writer_store: Store,
-        rules: RuleSet,
+        base_rules: RuleSet,
         mut fg_history: ForegroundHistory,
         latest: Arc<RwLock<LatestSnapshotState>>,
         shutdown: Arc<(Mutex<bool>, Condvar)>,
+        pause_state: Arc<Mutex<PauseState>>,
+        settings_state: Arc<RwLock<AppSettings>>,
+        sink: Arc<dyn EventSink>,
+        mut known_alert_ids: HashSet<String>,
         sample_interval: Duration,
         flush_every_ticks: u32,
         mut last_retention_ts: i64,
     ) {
         let (lock, cvar) = &*shutdown;
         let mut tick_count: u32 = 0;
-        let lookback_secs = i64::from(rules.default_rule.window_minutes)
-            .saturating_mul(60)
-            .saturating_mul(2);
 
         loop {
             let stop_requested = match lock.lock() {
@@ -374,9 +470,26 @@ impl Engine {
                 break;
             }
 
+            let paused = pause_state
+                .lock()
+                .map(|mut state| state.check_paused())
+                .unwrap_or(false);
+            if paused {
+                continue;
+            }
+
             let Ok(snapshot) = source.sample() else {
                 continue;
             };
+
+            let settings = settings_state
+                .read()
+                .map(|guard| guard.clone())
+                .unwrap_or_default();
+            let rules = rules_for_sensitivity(&base_rules, settings.sensitivity);
+            let lookback_secs = i64::from(rules.default_rule.window_minutes)
+                .saturating_mul(60)
+                .saturating_mul(2);
 
             let batch = snapshot_to_batch(&snapshot);
             record_foreground_observations(
@@ -386,6 +499,7 @@ impl Engine {
             );
             let current_apps = batch.apps.clone();
 
+            let mut emitted_pulse = None;
             if let Ok(mut guard) = latest.write() {
                 let (pulse, next_hw) = build_pulse_with_analysis(
                     &snapshot,
@@ -396,14 +510,16 @@ impl Engine {
                     guard.has_baseline,
                 );
                 guard.last_snapshot = snapshot.clone();
-                guard.pulse = pulse;
+                guard.pulse = pulse.clone();
                 guard.high_water_commit = next_hw;
                 if guard.pending_batches.len() >= MAX_PENDING_BATCHES {
                     guard.pending_batches.pop_front();
                 }
                 guard.pending_batches.push_back(batch);
+                emitted_pulse = Some(pulse);
             }
 
+            let mut newly_raised_alerts = Vec::new();
             tick_count = tick_count.saturating_add(1);
             if tick_count >= flush_every_ticks {
                 if flush_pending_batches(&latest, &mut writer_store).is_ok() {
@@ -417,6 +533,13 @@ impl Engine {
                         &rules,
                     );
 
+                    for alert in &active_alerts {
+                        if !known_alert_ids.contains(&alert.id) {
+                            newly_raised_alerts.push(alert.clone());
+                        }
+                    }
+                    known_alert_ids = active_alerts.iter().map(|alert| alert.id.clone()).collect();
+
                     if let Ok(mut guard) = latest.write() {
                         let (pulse, next_hw) = build_pulse_with_analysis(
                             &guard.last_snapshot,
@@ -429,16 +552,27 @@ impl Engine {
                         guard.trends = trends;
                         guard.active_alerts = active_alerts;
                         guard.has_baseline = has_baseline;
-                        guard.pulse = pulse;
+                        guard.pulse = pulse.clone();
                         guard.high_water_commit = next_hw;
+                        emitted_pulse = Some(pulse);
                     }
                 }
                 if snapshot.ts_unix_s.saturating_sub(last_retention_ts) >= RETENTION_INTERVAL_SECS
                     && writer_store
-                        .apply_retention(snapshot.ts_unix_s, DEFAULT_RETENTION_DAYS)
+                        .apply_retention(snapshot.ts_unix_s, settings.retention_days)
                         .is_ok()
                 {
                     last_retention_ts = snapshot.ts_unix_s;
+                }
+            }
+
+            if let Some(mut pulse) = emitted_pulse {
+                pulse.top.truncate(DEFAULT_TOP_LIMIT);
+                sink.emit_pulse(&pulse);
+            }
+            if !newly_raised_alerts.is_empty() && !is_quiet_or_fullscreen() {
+                for alert in &newly_raised_alerts {
+                    sink.emit_alert(alert);
                 }
             }
         }
@@ -576,6 +710,168 @@ impl Engine {
             range,
             points: merged.into_values().collect(),
         })
+    }
+
+    pub fn system_history(&self, range: HistoryRange) -> Result<SystemHistory, String> {
+        let (now_unix_s, pending_points): (i64, Vec<SystemHistoryPoint>) = {
+            let guard = self
+                .latest
+                .read()
+                .map_err(|_| "memory sampler state is temporarily unavailable".to_string())?;
+
+            let now = guard.last_snapshot.ts_unix_s;
+            let since = now.saturating_sub(range.duration_secs());
+
+            let pending = guard
+                .pending_batches
+                .iter()
+                .filter(|batch| batch.ts_unix_s >= since && batch.ts_unix_s <= now)
+                .map(|batch| SystemHistoryPoint {
+                    ts: format_unix_utc(batch.ts_unix_s),
+                    ts_unix_s: batch.ts_unix_s,
+                    commit_total: batch.system.commit_total,
+                    commit_limit: batch.system.commit_limit,
+                    phys_total: batch.system.phys_total,
+                    phys_avail: batch.system.phys_avail,
+                })
+                .collect();
+
+            (now, pending)
+        };
+
+        let since_unix_s = now_unix_s.saturating_sub(range.duration_secs());
+        let stored_points = {
+            let store = self
+                .reader_store
+                .lock()
+                .map_err(|_| "history database is temporarily unavailable".to_string())?;
+            store
+                .get_system_history(since_unix_s, now_unix_s)
+                .map_err(|err| err.to_string())?
+        };
+
+        let mut merged: BTreeMap<i64, SystemHistoryPoint> = BTreeMap::new();
+        for point in stored_points {
+            merged.insert(point.ts_unix_s, point);
+        }
+        for point in pending_points {
+            merged.insert(point.ts_unix_s, point);
+        }
+
+        Ok(SystemHistory {
+            range,
+            points: merged.into_values().collect(),
+        })
+    }
+
+    pub fn list_snoozes(&self) -> Result<Vec<SnoozedApp>, String> {
+        let store = self
+            .reader_store
+            .lock()
+            .map_err(|_| "history database is temporarily unavailable".to_string())?;
+        store.list_snoozes().map_err(|err| err.to_string())
+    }
+
+    pub fn clear_snooze(&self, app_key: &str) -> Result<(), String> {
+        let mut store = self
+            .reader_store
+            .lock()
+            .map_err(|_| "history database is temporarily unavailable".to_string())?;
+        store.clear_snooze(app_key).map_err(|err| err.to_string())
+    }
+
+    pub fn get_settings(&self) -> Result<AppSettings, String> {
+        let store = self
+            .reader_store
+            .lock()
+            .map_err(|_| "history database is temporarily unavailable".to_string())?;
+        store.get_settings().map_err(|err| err.to_string())
+    }
+
+    pub fn set_settings(&self, settings: AppSettings) -> Result<(), String> {
+        {
+            let mut store = self
+                .reader_store
+                .lock()
+                .map_err(|_| "history database is temporarily unavailable".to_string())?;
+            store
+                .set_settings(&settings)
+                .map_err(|err| err.to_string())?;
+        }
+        if let Ok(mut guard) = self.settings_state.write() {
+            *guard = settings;
+        }
+        Ok(())
+    }
+
+    pub fn export_csv(&self) -> Result<String, String> {
+        let store = self
+            .reader_store
+            .lock()
+            .map_err(|_| "history database is temporarily unavailable".to_string())?;
+        store.export_csv().map_err(|err| err.to_string())
+    }
+
+    pub fn wipe_data(&self) -> Result<(), String> {
+        {
+            let mut store = self
+                .reader_store
+                .lock()
+                .map_err(|_| "history database is temporarily unavailable".to_string())?;
+            store.wipe_all().map_err(|err| err.to_string())?;
+        }
+
+        if let Ok(mut guard) = self.settings_state.write() {
+            *guard = AppSettings::default();
+        }
+
+        let mut guard = self
+            .latest
+            .write()
+            .map_err(|_| "memory sampler state is temporarily unavailable".to_string())?;
+        guard.pending_batches.clear();
+        guard.trends.clear();
+        guard.active_alerts.clear();
+        guard.has_baseline = false;
+        let (pulse, next_hw) = build_pulse_with_analysis(
+            &guard.last_snapshot,
+            0,
+            MAX_TOP_LIMIT,
+            &guard.trends,
+            &guard.active_alerts,
+            false,
+        );
+        guard.pulse = pulse;
+        guard.high_water_commit = next_hw;
+        Ok(())
+    }
+
+    pub fn set_paused(&self, paused: bool) -> Result<(), String> {
+        let mut guard = self
+            .pause_state
+            .lock()
+            .map_err(|_| "pause state is temporarily unavailable".to_string())?;
+        guard.paused = paused;
+        guard.until = None;
+        Ok(())
+    }
+
+    pub fn pause_for(&self, duration: Duration) -> Result<(), String> {
+        let mut guard = self
+            .pause_state
+            .lock()
+            .map_err(|_| "pause state is temporarily unavailable".to_string())?;
+        guard.paused = true;
+        guard.until = Some(Instant::now() + duration);
+        Ok(())
+    }
+
+    pub fn is_paused(&self) -> Result<bool, String> {
+        let mut guard = self
+            .pause_state
+            .lock()
+            .map_err(|_| "pause state is temporarily unavailable".to_string())?;
+        Ok(guard.check_paused())
     }
 }
 
