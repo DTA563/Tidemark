@@ -1,6 +1,10 @@
+pub mod grouping;
 pub mod model;
 pub mod source;
 
+pub use grouping::{
+    build_pulse, format_unix_utc, group_key, group_processes, is_protected_process,
+};
 pub use model::{
     AccessLevel, AppGroup, AppTrend, Confidence, LeakAlert, ProcessSample, Pulse, PulseLevel,
     SystemMemory, SystemSnapshot,
@@ -19,6 +23,11 @@ pub fn healthy_pulse(ts: String, system: SystemMemory) -> Pulse {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use ts_rs::TS;
+
     use super::*;
 
     struct FakeSource {
@@ -64,5 +73,111 @@ mod tests {
         let pulse = healthy_pulse("2026-12-01T00:00:00Z".to_string(), snapshot.system);
         assert_eq!(pulse.level, PulseLevel::Ok);
         assert_eq!(pulse.sentence, "Plenty of room. Nothing is climbing.");
+    }
+
+    #[test]
+    fn groups_multi_process_apps_and_flags_protected() {
+        let samples = vec![
+            ProcessSample {
+                pid: 10,
+                name: "chrome.exe".to_string(),
+                exe_path: Some("C:\\Program Files\\Google\\Chrome\\chrome.exe".to_string()),
+                publisher: Some("Google LLC".to_string()),
+                commit_bytes: 400,
+                private_ws_bytes: 300,
+                is_foreground: false,
+                access: AccessLevel::Full,
+            },
+            ProcessSample {
+                pid: 11,
+                name: "chrome.exe".to_string(),
+                exe_path: Some("C:\\Program Files\\Google\\Chrome\\chrome.exe".to_string()),
+                publisher: Some("Google LLC".to_string()),
+                commit_bytes: 600,
+                private_ws_bytes: 500,
+                is_foreground: true,
+                access: AccessLevel::Limited,
+            },
+            ProcessSample {
+                pid: 4,
+                name: "svchost.exe".to_string(),
+                exe_path: None,
+                publisher: None,
+                commit_bytes: 200,
+                private_ws_bytes: 150,
+                is_foreground: false,
+                access: AccessLevel::Limited,
+            },
+        ];
+
+        let groups = group_processes(&samples);
+        assert_eq!(groups.len(), 2);
+
+        assert_eq!(groups[0].name, "chrome.exe");
+        assert_eq!(groups[0].proc_count, 2);
+        assert_eq!(groups[0].commit_bytes, 1_000);
+        assert_eq!(groups[0].private_ws_bytes, 800);
+        assert!(groups[0].is_foreground);
+        assert!(!groups[0].protected);
+        assert_eq!(groups[0].access, AccessLevel::Full);
+
+        assert_eq!(groups[1].name, "svchost.exe");
+        assert!(groups[1].protected);
+        assert_eq!(groups[1].access, AccessLevel::Limited);
+    }
+
+    #[test]
+    fn formats_utc_timestamps_and_tracks_high_water() {
+        assert_eq!(format_unix_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_unix_utc(1_796_083_200), "2026-12-01T00:00:00Z");
+
+        let snapshot = SystemSnapshot {
+            ts_unix_s: 1_796_083_200,
+            system: SystemMemory {
+                phys_total: 1000,
+                phys_avail: 400,
+                commit_total: 500,
+                commit_limit: 2000,
+                high_water_commit: 500,
+            },
+            processes: Vec::new(),
+        };
+
+        let (pulse, hw) = build_pulse(&snapshot, 750, 50);
+        assert_eq!(hw, 750);
+        assert_eq!(pulse.system.high_water_commit, 750);
+        assert_eq!(pulse.ts, "2026-12-01T00:00:00Z");
+        assert_eq!(
+            pulse.sentence,
+            "Learning your PC — check back in a few hours."
+        );
+    }
+
+    #[test]
+    fn export_typescript_bindings() {
+        let bindings_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/src/bindings");
+        fs::create_dir_all(&bindings_dir).expect("bindings dir should be creatable");
+
+        let cfg = ts_rs::Config::from_env()
+            .with_out_dir(&bindings_dir)
+            .with_large_int("number");
+        Pulse::export_all(&cfg).expect("Pulse bindings should export");
+        LeakAlert::export_all(&cfg).expect("LeakAlert bindings should export");
+
+        let barrel = [
+            "export type { AccessLevel } from \"./AccessLevel\";",
+            "export type { AppGroup } from \"./AppGroup\";",
+            "export type { AppTrend } from \"./AppTrend\";",
+            "export type { Confidence } from \"./Confidence\";",
+            "export type { LeakAlert } from \"./LeakAlert\";",
+            "export type { Pulse } from \"./Pulse\";",
+            "export type { PulseLevel } from \"./PulseLevel\";",
+            "export type { SystemMemory } from \"./SystemMemory\";",
+            "",
+        ]
+        .join("\n");
+
+        fs::write(bindings_dir.join("index.ts"), barrel)
+            .expect("bindings barrel index.ts should write");
     }
 }
