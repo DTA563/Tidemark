@@ -1,12 +1,13 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use ra_core::{
-    build_pulse, format_unix_utc, group_processes_detailed, AppHistory, GroupedAppSnapshot,
-    HistoryPoint, HistoryRange, PlatformError, ProcessSource, Pulse, SystemSnapshot,
+    build_pulse_with_analysis, evaluate_app_series, format_unix_utc, group_processes_detailed,
+    AppHistory, AppTrend, GroupedAppSnapshot, HistoryPoint, HistoryRange, LeakAlert, LeakSample,
+    PlatformError, ProcessSource, Pulse, RuleError, RuleSet, SuppressionContext, SystemSnapshot,
 };
 use ra_platform::WindowsProcessSource;
 use ra_store::{SnapshotBatch, Store, StoreError, DEFAULT_RETENTION_DAYS};
@@ -18,6 +19,8 @@ const SAMPLE_INTERVAL: Duration = Duration::from_secs(10);
 const FLUSH_EVERY_TICKS: u32 = 6;
 const MAX_PENDING_BATCHES: usize = 12;
 const RETENTION_INTERVAL_SECS: i64 = 86_400;
+const BASELINE_MIN_SPAN_SECS: i64 = 3_600;
+const MAX_FG_TRACKED_APPS: usize = 2048;
 
 #[derive(Debug, Error)]
 pub enum EngineError {
@@ -25,16 +28,23 @@ pub enum EngineError {
     Platform(#[from] PlatformError),
     #[error("storage initialization failed: {0}")]
     Store(#[from] StoreError),
+    #[error("rules initialization failed: {0}")]
+    Rules(#[from] RuleError),
     #[error("background thread startup failed: {0}")]
     Thread(String),
 }
 
 struct LatestSnapshotState {
-    last_ts_unix_s: i64,
+    last_snapshot: SystemSnapshot,
     pulse: Pulse,
     high_water_commit: u64,
     pending_batches: VecDeque<SnapshotBatch>,
+    trends: HashMap<String, AppTrend>,
+    active_alerts: Vec<LeakAlert>,
+    has_baseline: bool,
 }
+
+type ForegroundHistory = HashMap<String, VecDeque<(i64, bool)>>;
 
 pub struct Engine {
     latest: Arc<RwLock<LatestSnapshotState>>,
@@ -51,18 +61,152 @@ pub fn resolve_db_path() -> PathBuf {
     base.join("Tidemark").join("data.db")
 }
 
-fn snapshot_to_pulse_and_batch(
-    snapshot: &SystemSnapshot,
-    prev_high_water: u64,
-) -> (Pulse, u64, SnapshotBatch) {
-    let (pulse, high_water) = build_pulse(snapshot, prev_high_water, MAX_TOP_LIMIT);
+fn load_rules_for_db(db_path: &Path) -> Result<RuleSet, RuleError> {
+    if let Some(rules_path) = db_path.parent().map(|parent| parent.join("rules.json")) {
+        if rules_path.exists() {
+            if let Ok(loaded) = RuleSet::load_from_path(&rules_path) {
+                return Ok(loaded);
+            }
+        }
+    }
+    RuleSet::default_embedded()
+}
+
+fn snapshot_to_batch(snapshot: &SystemSnapshot) -> SnapshotBatch {
     let detailed: Vec<GroupedAppSnapshot> = group_processes_detailed(&snapshot.processes);
-    let batch = SnapshotBatch {
+    SnapshotBatch {
         ts_unix_s: snapshot.ts_unix_s,
-        system: pulse.system,
+        system: snapshot.system,
         apps: detailed,
-    };
-    (pulse, high_water, batch)
+    }
+}
+
+fn record_foreground_observations(
+    fg_history: &mut ForegroundHistory,
+    batch: &SnapshotBatch,
+    cutoff_unix_s: i64,
+) {
+    if fg_history.len() > MAX_FG_TRACKED_APPS {
+        fg_history.clear();
+    }
+
+    for item in &batch.apps {
+        let queue = fg_history.entry(item.group.key.clone()).or_default();
+        queue.push_back((batch.ts_unix_s, item.group.is_foreground));
+        while let Some((ts, _)) = queue.front() {
+            if *ts < cutoff_unix_s {
+                queue.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+fn evaluate_and_persist_rules(
+    now_unix_s: i64,
+    current_apps: &[GroupedAppSnapshot],
+    fg_history: &ForegroundHistory,
+    writer_store: &mut Store,
+    rules: &RuleSet,
+) -> (HashMap<String, AppTrend>, Vec<LeakAlert>, bool) {
+    let window_secs = i64::from(rules.default_rule.window_minutes).saturating_mul(60);
+    let lookback_since = now_unix_s.saturating_sub(window_secs.saturating_mul(2));
+    let mut trends = HashMap::new();
+    let mut fresh_alerts: HashMap<String, LeakAlert> = HashMap::new();
+
+    let has_baseline = writer_store
+        .get_system_history(0, now_unix_s)
+        .ok()
+        .and_then(|pts| {
+            pts.first()
+                .map(|first| now_unix_s.saturating_sub(first.ts_unix_s) >= BASELINE_MIN_SPAN_SECS)
+        })
+        .unwrap_or(false);
+
+    let mut alerts_last_24h = writer_store
+        .count_alerts_since(now_unix_s.saturating_sub(86_400))
+        .unwrap_or(0);
+
+    for item in current_apps {
+        if item.group.protected {
+            trends.insert(item.group.key.clone(), AppTrend::Steady);
+            continue;
+        }
+
+        let Ok(history) = writer_store.get_app_history(&item.group.key, lookback_since, now_unix_s)
+        else {
+            continue;
+        };
+        if history.is_empty() {
+            continue;
+        }
+
+        let fg_lookup: HashMap<i64, bool> = fg_history
+            .get(&item.group.key)
+            .map(|entries| entries.iter().copied().collect())
+            .unwrap_or_default();
+
+        let samples: Vec<LeakSample> = history
+            .into_iter()
+            .map(|pt| LeakSample {
+                ts_unix_s: pt.ts_unix_s,
+                commit_bytes: pt.commit_bytes,
+                private_ws_bytes: pt.private_ws_bytes,
+                is_foreground: fg_lookup.get(&pt.ts_unix_s).copied().unwrap_or(false),
+            })
+            .collect();
+
+        let snooze_row = writer_store
+            .get_snooze_for_app(&item.group.key)
+            .ok()
+            .flatten();
+        let (snooze_until, ignored) = match snooze_row {
+            Some((_, ref mode)) if mode == "ignore" => (None, true),
+            Some((until, _)) => (Some(until), false),
+            None => (None, false),
+        };
+        let last_alert_ts = writer_store
+            .last_alert_time_for_app(&item.group.key)
+            .ok()
+            .flatten();
+
+        let suppression = SuppressionContext {
+            now_unix_s,
+            snooze_until,
+            ignored,
+            last_alert_ts,
+            alerts_last_24h,
+        };
+
+        let eval = evaluate_app_series(
+            &item.group.key,
+            &item.group.name,
+            &samples,
+            rules,
+            Some(&suppression),
+        );
+        trends.insert(item.group.key.clone(), eval.trend);
+
+        if let Some(alert) = eval.alert {
+            if writer_store
+                .upsert_alert(&alert, now_unix_s, "active")
+                .is_ok()
+            {
+                alerts_last_24h = alerts_last_24h.saturating_add(1);
+                fresh_alerts.insert(alert.id.clone(), alert);
+            }
+        }
+    }
+
+    let mut active_alerts = writer_store.list_active_alerts().unwrap_or_default();
+    for alert in &mut active_alerts {
+        if let Some(fresh) = fresh_alerts.get(&alert.id) {
+            *alert = fresh.clone();
+        }
+    }
+
+    (trends, active_alerts, has_baseline)
 }
 
 fn flush_pending_batches(
@@ -115,22 +259,50 @@ impl Engine {
         sample_interval: Duration,
         flush_every_ticks: u32,
     ) -> Result<Self, EngineError> {
+        let rules = load_rules_for_db(db_path)?;
         let mut writer_store = Store::open(db_path)?;
         let reader_store = Store::open(db_path)?;
         let db_high_water = writer_store.latest_high_water_commit(0)?;
 
         let initial_snapshot = source.sample()?;
-        let (initial_pulse, high_water_commit, initial_batch) =
-            snapshot_to_pulse_and_batch(&initial_snapshot, db_high_water);
+        let initial_batch = snapshot_to_batch(&initial_snapshot);
 
         writer_store.record_batches(std::slice::from_ref(&initial_batch))?;
         let _ = writer_store.apply_retention(initial_snapshot.ts_unix_s, DEFAULT_RETENTION_DAYS)?;
 
+        let mut fg_history = ForegroundHistory::new();
+        let cutoff = initial_snapshot.ts_unix_s.saturating_sub(
+            i64::from(rules.default_rule.window_minutes)
+                .saturating_mul(60)
+                .saturating_mul(2),
+        );
+        record_foreground_observations(&mut fg_history, &initial_batch, cutoff);
+
+        let (trends, active_alerts, has_baseline) = evaluate_and_persist_rules(
+            initial_snapshot.ts_unix_s,
+            &initial_batch.apps,
+            &fg_history,
+            &mut writer_store,
+            &rules,
+        );
+
+        let (initial_pulse, high_water_commit) = build_pulse_with_analysis(
+            &initial_snapshot,
+            db_high_water,
+            MAX_TOP_LIMIT,
+            &trends,
+            &active_alerts,
+            has_baseline,
+        );
+
         let latest = Arc::new(RwLock::new(LatestSnapshotState {
-            last_ts_unix_s: initial_snapshot.ts_unix_s,
+            last_snapshot: initial_snapshot.clone(),
             pulse: initial_pulse,
             high_water_commit,
             pending_batches: VecDeque::new(),
+            trends,
+            active_alerts,
+            has_baseline,
         }));
 
         let shutdown = Arc::new((Mutex::new(false), Condvar::new()));
@@ -146,6 +318,8 @@ impl Engine {
                 Self::run_sampler_loop(
                     source,
                     writer_store,
+                    rules,
+                    fg_history,
                     thread_latest,
                     thread_shutdown,
                     sample_interval,
@@ -163,9 +337,12 @@ impl Engine {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_sampler_loop<S: ProcessSource>(
         mut source: S,
         mut writer_store: Store,
+        rules: RuleSet,
+        mut fg_history: ForegroundHistory,
         latest: Arc<RwLock<LatestSnapshotState>>,
         shutdown: Arc<(Mutex<bool>, Condvar)>,
         sample_interval: Duration,
@@ -174,6 +351,9 @@ impl Engine {
     ) {
         let (lock, cvar) = &*shutdown;
         let mut tick_count: u32 = 0;
+        let lookback_secs = i64::from(rules.default_rule.window_minutes)
+            .saturating_mul(60)
+            .saturating_mul(2);
 
         loop {
             let stop_requested = match lock.lock() {
@@ -198,14 +378,24 @@ impl Engine {
                 continue;
             };
 
-            let prev_hw = latest
-                .read()
-                .map(|guard| guard.high_water_commit)
-                .unwrap_or(0);
-            let (pulse, next_hw, batch) = snapshot_to_pulse_and_batch(&snapshot, prev_hw);
+            let batch = snapshot_to_batch(&snapshot);
+            record_foreground_observations(
+                &mut fg_history,
+                &batch,
+                snapshot.ts_unix_s.saturating_sub(lookback_secs),
+            );
+            let current_apps = batch.apps.clone();
 
             if let Ok(mut guard) = latest.write() {
-                guard.last_ts_unix_s = snapshot.ts_unix_s;
+                let (pulse, next_hw) = build_pulse_with_analysis(
+                    &snapshot,
+                    guard.high_water_commit,
+                    MAX_TOP_LIMIT,
+                    &guard.trends,
+                    &guard.active_alerts,
+                    guard.has_baseline,
+                );
+                guard.last_snapshot = snapshot.clone();
                 guard.pulse = pulse;
                 guard.high_water_commit = next_hw;
                 if guard.pending_batches.len() >= MAX_PENDING_BATCHES {
@@ -218,6 +408,30 @@ impl Engine {
             if tick_count >= flush_every_ticks {
                 if flush_pending_batches(&latest, &mut writer_store).is_ok() {
                     tick_count = 0;
+
+                    let (trends, active_alerts, has_baseline) = evaluate_and_persist_rules(
+                        snapshot.ts_unix_s,
+                        &current_apps,
+                        &fg_history,
+                        &mut writer_store,
+                        &rules,
+                    );
+
+                    if let Ok(mut guard) = latest.write() {
+                        let (pulse, next_hw) = build_pulse_with_analysis(
+                            &guard.last_snapshot,
+                            guard.high_water_commit,
+                            MAX_TOP_LIMIT,
+                            &trends,
+                            &active_alerts,
+                            has_baseline,
+                        );
+                        guard.trends = trends;
+                        guard.active_alerts = active_alerts;
+                        guard.has_baseline = has_baseline;
+                        guard.pulse = pulse;
+                        guard.high_water_commit = next_hw;
+                    }
                 }
                 if snapshot.ts_unix_s.saturating_sub(last_retention_ts) >= RETENTION_INTERVAL_SECS
                     && writer_store
@@ -242,6 +456,70 @@ impl Engine {
         Ok(pulse)
     }
 
+    pub fn list_alerts(&self) -> Result<Vec<LeakAlert>, String> {
+        let guard = self
+            .latest
+            .read()
+            .map_err(|_| "memory sampler state is temporarily unavailable".to_string())?;
+        Ok(guard.active_alerts.clone())
+    }
+
+    pub fn snooze(&self, app_key: &str, minutes: u32) -> Result<(), String> {
+        let now_unix_s = {
+            let guard = self
+                .latest
+                .read()
+                .map_err(|_| "memory sampler state is temporarily unavailable".to_string())?;
+            guard.last_snapshot.ts_unix_s
+        };
+        let until_unix_s = now_unix_s.saturating_add(i64::from(minutes).saturating_mul(60));
+
+        {
+            let mut store = self
+                .reader_store
+                .lock()
+                .map_err(|_| "history database is temporarily unavailable".to_string())?;
+            store
+                .set_snooze(app_key, until_unix_s, "snooze")
+                .map_err(|err| err.to_string())?;
+        }
+
+        self.drop_active_alerts_for(app_key)
+    }
+
+    pub fn ignore(&self, app_key: &str) -> Result<(), String> {
+        {
+            let mut store = self
+                .reader_store
+                .lock()
+                .map_err(|_| "history database is temporarily unavailable".to_string())?;
+            store
+                .set_snooze(app_key, i64::MAX, "ignore")
+                .map_err(|err| err.to_string())?;
+        }
+
+        self.drop_active_alerts_for(app_key)
+    }
+
+    fn drop_active_alerts_for(&self, app_key: &str) -> Result<(), String> {
+        let mut guard = self
+            .latest
+            .write()
+            .map_err(|_| "memory sampler state is temporarily unavailable".to_string())?;
+        guard.active_alerts.retain(|alert| alert.app_key != app_key);
+        let (pulse, next_hw) = build_pulse_with_analysis(
+            &guard.last_snapshot,
+            guard.high_water_commit,
+            MAX_TOP_LIMIT,
+            &guard.trends,
+            &guard.active_alerts,
+            guard.has_baseline,
+        );
+        guard.pulse = pulse;
+        guard.high_water_commit = next_hw;
+        Ok(())
+    }
+
     pub fn history(&self, app_key: &str, range: HistoryRange) -> Result<AppHistory, String> {
         let (now_unix_s, pending_points): (i64, Vec<HistoryPoint>) = {
             let guard = self
@@ -249,7 +527,7 @@ impl Engine {
                 .read()
                 .map_err(|_| "memory sampler state is temporarily unavailable".to_string())?;
 
-            let now = guard.last_ts_unix_s;
+            let now = guard.last_snapshot.ts_unix_s;
             let since = now.saturating_sub(range.duration_secs());
 
             let pending = guard
