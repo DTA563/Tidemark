@@ -2,7 +2,8 @@ use std::fs;
 use std::path::Path;
 
 use ra_core::{
-    format_unix_utc, GroupedAppSnapshot, HistoryPoint, SystemHistoryPoint, SystemMemory,
+    extract_app_name_from_key, format_unix_utc, Confidence, GroupedAppSnapshot, HistoryPoint,
+    LeakAlert, SystemHistoryPoint, SystemMemory,
 };
 use rusqlite::{params, Connection, Transaction};
 use thiserror::Error;
@@ -389,6 +390,208 @@ impl Store {
         self.conn.execute_batch("VACUUM;").map_err(query_err)?;
         Ok(())
     }
+
+    pub fn upsert_alert(
+        &mut self,
+        alert: &LeakAlert,
+        raised_at: i64,
+        state: &str,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction().map_err(query_err)?;
+        let app_id = ensure_app_id(&tx, &alert.app_key, raised_at)?;
+        let conf_str = confidence_to_str(alert.confidence);
+        tx.execute(
+            "INSERT INTO alert(id, app_id, rule_id, raised_at, resolved_at, slope_bph, confidence, state)
+             VALUES(?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+                 slope_bph = excluded.slope_bph,
+                 confidence = excluded.confidence,
+                 state = excluded.state",
+            params![
+                alert.id,
+                app_id,
+                alert.rule_id,
+                raised_at,
+                alert.slope_bytes_per_hour,
+                conf_str,
+                state,
+            ],
+        )
+        .map_err(query_err)?;
+        tx.commit().map_err(query_err)
+    }
+
+    pub fn list_active_alerts(&self) -> Result<Vec<LeakAlert>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT al.id, a.key, al.rule_id, al.raised_at, al.slope_bph, al.confidence
+                 FROM alert al
+                 INNER JOIN app a ON a.id = al.app_id
+                 WHERE al.state = 'active'
+                 ORDER BY al.raised_at DESC",
+            )
+            .map_err(query_err)?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let app_key: String = row.get(1)?;
+                let rule_id: String = row.get(2)?;
+                let raised_at: i64 = row.get(3)?;
+                let slope_bph: f64 = row.get(4)?;
+                let confidence_raw: String = row.get(5)?;
+                let window_minutes: u32 = 120;
+                let estimated_growth = (slope_bph.max(0.0) * 2.0).round();
+                let growth_bytes = if estimated_growth.is_finite() && estimated_growth >= 0.0 {
+                    estimated_growth as u64
+                } else {
+                    0
+                };
+                Ok(LeakAlert {
+                    id,
+                    app_key,
+                    since: format_unix_utc(raised_at),
+                    slope_bytes_per_hour: slope_bph,
+                    growth_bytes,
+                    window_minutes,
+                    confidence: str_to_confidence(&confidence_raw),
+                    rule_id,
+                })
+            })
+            .map_err(query_err)?;
+
+        let mut alerts = Vec::new();
+        for row in rows {
+            alerts.push(row.map_err(query_err)?);
+        }
+        Ok(alerts)
+    }
+
+    pub fn resolve_alerts_for_app(
+        &mut self,
+        app_key: &str,
+        resolved_at: i64,
+    ) -> Result<usize, StoreError> {
+        self.conn
+            .execute(
+                "UPDATE alert
+                 SET state = 'resolved', resolved_at = ?2
+                 WHERE state = 'active'
+                   AND app_id = (SELECT id FROM app WHERE key = ?1)",
+                params![app_key, resolved_at],
+            )
+            .map_err(query_err)
+    }
+
+    pub fn count_alerts_since(&self, since_unix_s: i64) -> Result<usize, StoreError> {
+        let count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM alert WHERE raised_at >= ?1",
+                params![since_unix_s],
+                |row| row.get(0),
+            )
+            .map_err(query_err)?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
+    pub fn last_alert_time_for_app(&self, app_key: &str) -> Result<Option<i64>, StoreError> {
+        let ts: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT MAX(al.raised_at)
+                 FROM alert al
+                 INNER JOIN app a ON a.id = al.app_id
+                 WHERE a.key = ?1",
+                params![app_key],
+                |row| row.get(0),
+            )
+            .map_err(query_err)?;
+        Ok(ts)
+    }
+
+    pub fn set_snooze(
+        &mut self,
+        app_key: &str,
+        until_unix_s: i64,
+        mode: &str,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction().map_err(query_err)?;
+        let app_id = ensure_app_id(&tx, app_key, 0)?;
+        tx.execute(
+            "INSERT INTO snooze(app_id, until, mode)
+             VALUES(?1, ?2, ?3)
+             ON CONFLICT(app_id) DO UPDATE SET
+                 until = excluded.until,
+                 mode = excluded.mode",
+            params![app_id, until_unix_s, mode],
+        )
+        .map_err(query_err)?;
+        tx.execute(
+            "UPDATE alert SET state = 'suppressed' WHERE app_id = ?1 AND state = 'active'",
+            params![app_id],
+        )
+        .map_err(query_err)?;
+        tx.commit().map_err(query_err)
+    }
+
+    pub fn get_snooze_for_app(&self, app_key: &str) -> Result<Option<(i64, String)>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT s.until, s.mode
+                 FROM snooze s
+                 INNER JOIN app a ON a.id = s.app_id
+                 WHERE a.key = ?1",
+            )
+            .map_err(query_err)?;
+        let mut rows = stmt.query(params![app_key]).map_err(query_err)?;
+        if let Some(row) = rows.next().map_err(query_err)? {
+            let until: i64 = row.get(0).map_err(query_err)?;
+            let mode: String = row.get(1).map_err(query_err)?;
+            Ok(Some((until, mode)))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+fn ensure_app_id(tx: &Transaction<'_>, app_key: &str, first_seen: i64) -> Result<i64, StoreError> {
+    if let Ok(id) = tx.query_row(
+        "SELECT id FROM app WHERE key = ?1",
+        params![app_key],
+        |row| row.get(0),
+    ) {
+        return Ok(id);
+    }
+
+    let name = extract_app_name_from_key(app_key);
+    tx.query_row(
+        "INSERT INTO app(key, name, exe_path, publisher, first_seen)
+         VALUES(?1, ?2, NULL, NULL, ?3)
+         ON CONFLICT(key) DO UPDATE SET name = app.name
+         RETURNING id",
+        params![app_key, name, first_seen],
+        |row| row.get(0),
+    )
+    .map_err(query_err)
+}
+
+fn confidence_to_str(confidence: Confidence) -> &'static str {
+    match confidence {
+        Confidence::Low => "low",
+        Confidence::Medium => "medium",
+        Confidence::High => "high",
+    }
+}
+
+fn str_to_confidence(raw: &str) -> Confidence {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "high" => Confidence::High,
+        "medium" => Confidence::Medium,
+        _ => Confidence::Low,
+    }
 }
 
 fn rollup_sample_tier(
@@ -699,5 +902,65 @@ mod tests {
             .expect("query after wipe");
         assert!(history.is_empty());
         assert_eq!(store.latest_high_water_commit(0).expect("high water"), 0);
+    }
+
+    #[test]
+    fn persists_alerts_cooldowns_and_snooze_ignore_and_wipes_them() {
+        let mut store = Store::open_in_memory().expect("in-memory store");
+        let app_key = r"c:\apps\demo.exe|demo inc.";
+        let alert = LeakAlert {
+            id: "alert-demo-1".to_string(),
+            app_key: app_key.to_string(),
+            since: "2026-12-02T00:00:00Z".to_string(),
+            slope_bytes_per_hour: 100_000_000.0,
+            growth_bytes: 200_000_000,
+            window_minutes: 120,
+            confidence: Confidence::High,
+            rule_id: "sustained-background-leak-v1".to_string(),
+        };
+
+        store
+            .upsert_alert(&alert, 1_760_007_200, "active")
+            .expect("upsert alert");
+        let active = store.list_active_alerts().expect("list active");
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, "alert-demo-1");
+        assert_eq!(active[0].confidence, Confidence::High);
+        assert_eq!(store.count_alerts_since(1_760_000_000).expect("count"), 1);
+        assert_eq!(
+            store
+                .last_alert_time_for_app(app_key)
+                .expect("last alert time"),
+            Some(1_760_007_200)
+        );
+
+        store
+            .set_snooze(app_key, 1_760_010_800, "snooze")
+            .expect("set snooze");
+        assert!(store
+            .list_active_alerts()
+            .expect("list active after snooze")
+            .is_empty());
+        assert_eq!(
+            store.get_snooze_for_app(app_key).expect("get snooze"),
+            Some((1_760_010_800, "snooze".to_string()))
+        );
+
+        store
+            .set_snooze(app_key, i64::MAX, "ignore")
+            .expect("set ignore");
+        assert_eq!(
+            store.get_snooze_for_app(app_key).expect("get ignore"),
+            Some((i64::MAX, "ignore".to_string()))
+        );
+
+        store.wipe_all().expect("wipe all");
+        assert_eq!(store.count_alerts_since(0).expect("count after wipe"), 0);
+        assert_eq!(
+            store
+                .get_snooze_for_app(app_key)
+                .expect("snooze after wipe"),
+            None
+        );
     }
 }
