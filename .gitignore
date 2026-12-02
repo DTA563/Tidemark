@@ -16,11 +16,13 @@ demos/
 
 # Rust / Tauri build artifacts
 target/
+crates/ra-app/gen/
 **/*.rs.bk
 
 # Node / Frontend / Test artifacts
 node_modules/
 dist/
+*.tsbuildinfo
 .turbo/
 coverage/
 playwright-report/
