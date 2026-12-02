@@ -1,15 +1,28 @@
 pub mod grouping;
+pub mod leak;
 pub mod model;
+pub mod replay;
+pub mod rules;
 pub mod source;
 
 pub use grouping::{
-    build_pulse, format_unix_utc, group_key, group_processes, group_processes_detailed,
-    is_protected_process, normalize_exe_path,
+    build_pulse, build_pulse_with_analysis, format_unix_utc, group_key, group_processes,
+    group_processes_detailed, is_protected_process, normalize_exe_path,
+};
+pub use leak::{
+    evaluate_app_series, should_suppress, LeakEvaluation, LeakSample, SnoozeMode,
+    SuppressionContext,
 };
 pub use model::{
     AccessLevel, AppGroup, AppHistory, AppTrend, Confidence, GroupedAppSnapshot, HistoryPoint,
     HistoryRange, LeakAlert, ProcessSample, Pulse, PulseLevel, SystemHistoryPoint, SystemMemory,
     SystemSnapshot,
+};
+pub use replay::{
+    parse_trace_csv, replay_trace_csv, AppReplayOutcome, ReplayError, ReplayMetrics, TraceRow,
+};
+pub use rules::{
+    extract_app_name_from_key, AppProfile, EffectiveRule, LeakRuleConfig, RuleError, RuleSet,
 };
 pub use source::{PlatformError, ProcessSource};
 
@@ -228,5 +241,152 @@ mod tests {
 
         fs::write(bindings_dir.join("index.ts"), barrel)
             .expect("bindings barrel index.ts should write");
+    }
+
+    #[test]
+    fn loads_embedded_rules_and_resolves_profiles() {
+        let rules = RuleSet::default_embedded().expect("embedded rules.json should parse");
+        assert_eq!(rules.version, 1);
+
+        let generic = rules.effective_rule_for(r"c:\apps\demo.exe|demo inc.", "demo.exe");
+        assert_eq!(generic.rule_id, "sustained-background-leak-v1");
+        assert_eq!(generic.min_growth_bytes, 157_286_400);
+
+        let browser = rules.effective_rule_for(
+            r"c:\program files\google\chrome\application\chrome.exe|google llc",
+            "chrome.exe",
+        );
+        assert_eq!(browser.rule_id, "profile-browser");
+        assert_eq!(browser.min_growth_bytes, 471_859_200);
+    }
+
+    #[test]
+    fn detects_background_leak_and_rejects_trough_foreground_and_suppressed() {
+        let rules = RuleSet::default_embedded().expect("embedded rules");
+        let app_key = r"c:\apps\leaky\worker.exe|acme";
+        let mb = 1024 * 1024_u64;
+
+        // 1. Steady background leak: +220 MB over 120 minutes (300s step, 25 points)
+        let mut leak_series = Vec::new();
+        for i in 0..=24 {
+            leak_series.push(LeakSample {
+                ts_unix_s: 1_760_000_000 + i * 300,
+                commit_bytes: (200 + (i as u64) * 9) * mb,
+                private_ws_bytes: (180 + (i as u64) * 8) * mb,
+                is_foreground: false,
+            });
+        }
+        let eval = evaluate_app_series(app_key, "worker.exe", &leak_series, &rules, None);
+        assert!(eval.alert.is_some(), "expected leak alert: {eval:?}");
+        assert_eq!(eval.trend, AppTrend::Rising);
+        assert_eq!(eval.rejected_reason, None);
+
+        // 2. Suppression gates (snoozed / ignored / cooldown)
+        let snoozed = evaluate_app_series(
+            app_key,
+            "worker.exe",
+            &leak_series,
+            &rules,
+            Some(&SuppressionContext {
+                now_unix_s: 1_760_007_200,
+                snooze_until: Some(1_760_010_800),
+                ignored: false,
+                last_alert_ts: None,
+                alerts_last_24h: 0,
+            }),
+        );
+        assert!(snoozed.alert.is_none());
+        assert_eq!(snoozed.rejected_reason, Some("snoozed"));
+
+        let cooldown = evaluate_app_series(
+            app_key,
+            "worker.exe",
+            &leak_series,
+            &rules,
+            Some(&SuppressionContext {
+                now_unix_s: 1_760_007_200,
+                snooze_until: None,
+                ignored: false,
+                last_alert_ts: Some(1_760_005_000),
+                alerts_last_24h: 1,
+            }),
+        );
+        assert!(cooldown.alert.is_none());
+        assert_eq!(cooldown.rejected_reason, Some("cooldown"));
+
+        // 3. Mostly foreground growth is rejected
+        let fg_series: Vec<LeakSample> = leak_series
+            .iter()
+            .map(|s| LeakSample {
+                is_foreground: true,
+                ..*s
+            })
+            .collect();
+        let fg_eval = evaluate_app_series(app_key, "worker.exe", &fg_series, &rules, None);
+        assert!(fg_eval.alert.is_none());
+        assert_eq!(fg_eval.rejected_reason, Some("mostly_foreground"));
+
+        // 4. Trough recovery back to prior pre-window peak is rejected
+        let mut recovery_series = vec![LeakSample {
+            ts_unix_s: 1_759_996_000,
+            commit_bytes: 500 * mb,
+            private_ws_bytes: 450 * mb,
+            is_foreground: false,
+        }];
+        recovery_series.extend(leak_series);
+        let rec_eval = evaluate_app_series(app_key, "worker.exe", &recovery_series, &rules, None);
+        assert!(rec_eval.alert.is_none());
+        assert_eq!(rec_eval.rejected_reason, Some("trough_recovery"));
+    }
+
+    #[test]
+    fn builds_pulse_with_analysis_sentences() {
+        let mut trends = std::collections::HashMap::new();
+        trends.insert("c:\\apps\\demo.exe".to_string(), AppTrend::Rising);
+        let snapshot = SystemSnapshot {
+            ts_unix_s: 1_760_000_000,
+            system: SystemMemory {
+                phys_total: 16_000,
+                phys_avail: 8_000,
+                commit_total: 10_000,
+                commit_limit: 24_000,
+                high_water_commit: 10_000,
+            },
+            processes: vec![ProcessSample {
+                pid: 1,
+                name: "demo.exe".to_string(),
+                exe_path: Some("C:\\Apps\\demo.exe".to_string()),
+                publisher: None,
+                commit_bytes: 5_000,
+                private_ws_bytes: 4_000,
+                is_foreground: false,
+                access: AccessLevel::Full,
+            }],
+        };
+
+        let (watch_pulse, _) = build_pulse_with_analysis(&snapshot, 0, 10, &trends, &[], true);
+        assert_eq!(watch_pulse.level, PulseLevel::Watch);
+        assert_eq!(
+            watch_pulse.sentence,
+            "Keeping an eye on steady memory growth."
+        );
+        assert_eq!(watch_pulse.top[0].trend, AppTrend::Rising);
+
+        let alert = LeakAlert {
+            id: "alert-1".to_string(),
+            app_key: "c:\\apps\\demo.exe".to_string(),
+            since: "2026-12-02T00:00:00Z".to_string(),
+            slope_bytes_per_hour: 100_000_000.0,
+            growth_bytes: 200_000_000,
+            window_minutes: 120,
+            confidence: Confidence::High,
+            rule_id: "sustained-background-leak-v1".to_string(),
+        };
+        let (attn_pulse, _) = build_pulse_with_analysis(&snapshot, 0, 10, &trends, &[alert], true);
+        assert_eq!(attn_pulse.level, PulseLevel::Attention);
+        assert_eq!(
+            attn_pulse.sentence,
+            "demo.exe has been steadily climbing in the background."
+        );
     }
 }

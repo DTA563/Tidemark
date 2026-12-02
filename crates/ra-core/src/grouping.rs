@@ -1,9 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::model::{
-    AccessLevel, AppGroup, AppTrend, GroupedAppSnapshot, ProcessSample, Pulse, PulseLevel,
-    SystemSnapshot,
+    AccessLevel, AppGroup, AppTrend, GroupedAppSnapshot, LeakAlert, ProcessSample, Pulse,
+    PulseLevel, SystemSnapshot,
 };
+use crate::rules::extract_app_name_from_key;
 
 const PROTECTED_PROCESSES: &[&str] = &[
     "system",
@@ -156,27 +157,98 @@ pub fn format_unix_utc(ts_unix_s: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-pub fn build_pulse(
+pub fn build_pulse_with_analysis(
     snapshot: &SystemSnapshot,
     prev_high_water: u64,
     top_limit: usize,
+    trends: &HashMap<String, AppTrend>,
+    alerts: &[LeakAlert],
+    has_baseline: bool,
 ) -> (Pulse, u64) {
     let high_water = prev_high_water.max(snapshot.system.commit_total);
     let mut system = snapshot.system;
     system.high_water_commit = high_water;
 
     let mut top = group_processes(&snapshot.processes);
+    for group in &mut top {
+        if let Some(trend) = trends.get(&group.key) {
+            group.trend = *trend;
+        }
+    }
+
+    let any_non_protected_rising = top
+        .iter()
+        .any(|group| !group.protected && group.trend == AppTrend::Rising);
+
+    let commit_ratio = if system.commit_limit > 0 {
+        (system.commit_total as f64) / (system.commit_limit as f64)
+    } else {
+        0.0
+    };
+
+    let (level, sentence) = if let Some(primary) = alerts.first() {
+        let app_name = top
+            .iter()
+            .find(|group| group.key == primary.app_key)
+            .map(|group| group.name.as_str())
+            .unwrap_or_else(|| extract_app_name_from_key(&primary.app_key));
+        (
+            PulseLevel::Attention,
+            format!("{app_name} has been steadily climbing in the background."),
+        )
+    } else if commit_ratio >= 0.92 {
+        (
+            PulseLevel::Attention,
+            "Memory is nearly full — your PC is close to its commit limit.".to_string(),
+        )
+    } else if commit_ratio >= 0.85 {
+        (
+            PulseLevel::Watch,
+            "Memory is getting tight — your PC is using most of its commit limit.".to_string(),
+        )
+    } else if !has_baseline {
+        (
+            PulseLevel::Ok,
+            "Learning your PC — check back in a few hours.".to_string(),
+        )
+    } else if any_non_protected_rising {
+        (
+            PulseLevel::Watch,
+            "Keeping an eye on steady memory growth.".to_string(),
+        )
+    } else {
+        (
+            PulseLevel::Ok,
+            "Plenty of room. Nothing is climbing.".to_string(),
+        )
+    };
+
     if top_limit > 0 {
         top.truncate(top_limit);
     }
 
     let pulse = Pulse {
         ts: format_unix_utc(snapshot.ts_unix_s),
-        sentence: "Learning your PC — check back in a few hours.".to_string(),
-        level: PulseLevel::Ok,
+        sentence,
+        level,
         system,
         top,
     };
 
     (pulse, high_water)
+}
+
+pub fn build_pulse(
+    snapshot: &SystemSnapshot,
+    prev_high_water: u64,
+    top_limit: usize,
+) -> (Pulse, u64) {
+    build_pulse_with_analysis(
+        snapshot,
+        prev_high_water,
+        top_limit,
+        &HashMap::new(),
+        &[],
+        false,
+    )
 }

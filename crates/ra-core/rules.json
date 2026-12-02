@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "defaultRule": {
+    "id": "sustained-background-leak-v1",
+    "windowMinutes": 180,
+    "minSpanMinutes": 60,
+    "minSamples": 12,
+    "minSlopeBytesPerHour": 52428800,
+    "minGrowthBytes": 157286400,
+    "minMonotonicity": 0.80,
+    "maxForegroundRatio": 0.40,
+    "maxForegroundGrowthShare": 0.55,
+    "foregroundCarryoverSeconds": 900,
+    "troughRecoveryToleranceRatio": 0.25,
+    "minSecondHalfGrowthRatio": 0.15,
+    "minTailSlopeRatio": 0.25,
+    "minActiveGrowthIntervalRatio": 0.45,
+    "minRSquared": 0.50,
+    "intervalNoiseToleranceBytes": 4194304,
+    "sleepGapSeconds": 600,
+    "cooldownMinutes": 360,
+    "maxAlertsPerDay": 3
+  },
+  "profiles": [
+    {
+      "id": "profile-browser",
+      "category": "browser",
+      "exeStems": ["chrome", "msedge", "msedgewebview2", "chromium", "brave", "firefox", "opera", "vivaldi", "arc"],
+      "minSlopeBytesPerHour": 157286400,
+      "minGrowthBytes": 471859200,
+      "minMonotonicity": 0.85,
+      "maxForegroundRatio": 0.30
+    },
+    {
+      "id": "profile-ide",
+      "category": "ide",
+      "exeStems": ["code", "code - insiders", "devenv", "idea64", "clion64", "rustrover64", "pycharm64", "rider64", "webstorm64", "goland64", "studio64", "zed", "cursor", "windsurf", "antigravity"],
+      "minSlopeBytesPerHour": 131072000,
+      "minGrowthBytes": 419430400,
+      "minMonotonicity": 0.85,
+      "maxForegroundRatio": 0.35
+    },
+    {
+      "id": "profile-game",
+      "category": "game",
+      "exeStems": ["unreal", "unity", "cs2", "valorant", "fortnite", "eldenring", "cyberpunk2077"],
+      "minSlopeBytesPerHour": 262144000,
+      "minGrowthBytes": 786432000,
+      "minMonotonicity": 0.85,
+      "maxForegroundRatio": 0.25
+    },
+    {
+      "id": "profile-media-editor",
+      "category": "media_editor",
+      "exeStems": ["premiere", "afterfx", "resolve", "blender", "obs64", "davinci"],
+      "minSlopeBytesPerHour": 209715200,
+      "minGrowthBytes": 629145600,
+      "minMonotonicity": 0.85,
+      "maxForegroundRatio": 0.25
+    }
+  ]
+}
