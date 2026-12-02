@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use crate::model::{
-    AccessLevel, AppGroup, AppTrend, ProcessSample, Pulse, PulseLevel, SystemSnapshot,
+    AccessLevel, AppGroup, AppTrend, GroupedAppSnapshot, ProcessSample, Pulse, PulseLevel,
+    SystemSnapshot,
 };
 
 const PROTECTED_PROCESSES: &[&str] = &[
@@ -28,13 +29,19 @@ pub fn is_protected_process(name: &str) -> bool {
     PROTECTED_PROCESSES.contains(&stem)
 }
 
+pub fn normalize_exe_path(path: &str) -> String {
+    let trimmed = path.trim();
+    let stripped = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+    stripped.replace('/', "\\")
+}
+
 pub fn group_key(sample: &ProcessSample) -> String {
     let base = sample
         .exe_path
         .as_deref()
-        .map(str::trim)
+        .map(normalize_exe_path)
         .filter(|path| !path.is_empty())
-        .unwrap_or_else(|| sample.name.trim())
+        .unwrap_or_else(|| sample.name.trim().to_string())
         .to_ascii_lowercase();
 
     match sample
@@ -48,49 +55,83 @@ pub fn group_key(sample: &ProcessSample) -> String {
     }
 }
 
-pub fn group_processes(samples: &[ProcessSample]) -> Vec<AppGroup> {
-    let mut grouped: BTreeMap<String, AppGroup> = BTreeMap::new();
+pub fn group_processes_detailed(samples: &[ProcessSample]) -> Vec<GroupedAppSnapshot> {
+    let mut grouped: BTreeMap<String, GroupedAppSnapshot> = BTreeMap::new();
 
     for sample in samples {
         let key = group_key(sample);
         let protected = is_protected_process(&sample.name);
+        let normalized_exe = sample
+            .exe_path
+            .as_deref()
+            .map(normalize_exe_path)
+            .filter(|path| !path.is_empty());
+        let normalized_pub = sample
+            .publisher
+            .as_deref()
+            .map(str::trim)
+            .filter(|pub_name| !pub_name.is_empty())
+            .map(str::to_string);
 
-        let entry = grouped.entry(key.clone()).or_insert_with(|| AppGroup {
-            key,
-            name: sample.name.clone(),
-            proc_count: 0,
-            commit_bytes: 0,
-            private_ws_bytes: 0,
-            trend: AppTrend::Learning,
-            is_foreground: false,
-            protected,
-            access: sample.access,
-        });
+        let entry = grouped
+            .entry(key.clone())
+            .or_insert_with(|| GroupedAppSnapshot {
+                group: AppGroup {
+                    key,
+                    name: sample.name.clone(),
+                    proc_count: 0,
+                    commit_bytes: 0,
+                    private_ws_bytes: 0,
+                    trend: AppTrend::Learning,
+                    is_foreground: false,
+                    protected,
+                    access: sample.access,
+                },
+                exe_path: normalized_exe.clone(),
+                publisher: normalized_pub.clone(),
+            });
 
-        entry.proc_count = entry.proc_count.saturating_add(1);
-        entry.commit_bytes = entry.commit_bytes.saturating_add(sample.commit_bytes);
-        entry.private_ws_bytes = entry
+        if entry.exe_path.is_none() {
+            entry.exe_path = normalized_exe;
+        }
+        if entry.publisher.is_none() {
+            entry.publisher = normalized_pub;
+        }
+
+        entry.group.proc_count = entry.group.proc_count.saturating_add(1);
+        entry.group.commit_bytes = entry.group.commit_bytes.saturating_add(sample.commit_bytes);
+        entry.group.private_ws_bytes = entry
+            .group
             .private_ws_bytes
             .saturating_add(sample.private_ws_bytes);
-        entry.is_foreground |= sample.is_foreground;
-        entry.protected |= protected;
+        entry.group.is_foreground |= sample.is_foreground;
+        entry.group.protected |= protected;
         if sample.access == AccessLevel::Full {
-            entry.access = AccessLevel::Full;
+            entry.group.access = AccessLevel::Full;
         }
     }
 
-    let mut groups: Vec<AppGroup> = grouped.into_values().collect();
+    let mut groups: Vec<GroupedAppSnapshot> = grouped.into_values().collect();
     groups.sort_by(|a, b| {
-        b.commit_bytes
-            .cmp(&a.commit_bytes)
-            .then_with(|| b.private_ws_bytes.cmp(&a.private_ws_bytes))
+        b.group
+            .commit_bytes
+            .cmp(&a.group.commit_bytes)
+            .then_with(|| b.group.private_ws_bytes.cmp(&a.group.private_ws_bytes))
             .then_with(|| {
-                a.name
+                a.group
+                    .name
                     .to_ascii_lowercase()
-                    .cmp(&b.name.to_ascii_lowercase())
+                    .cmp(&b.group.name.to_ascii_lowercase())
             })
     });
     groups
+}
+
+pub fn group_processes(samples: &[ProcessSample]) -> Vec<AppGroup> {
+    group_processes_detailed(samples)
+        .into_iter()
+        .map(|item| item.group)
+        .collect()
 }
 
 pub fn format_unix_utc(ts_unix_s: i64) -> String {

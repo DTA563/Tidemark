@@ -116,3 +116,71 @@ pub struct SystemSnapshot {
     pub system: SystemMemory,
     pub processes: Vec<ProcessSample>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupedAppSnapshot {
+    pub group: AppGroup,
+    pub exe_path: Option<String>,
+    pub publisher: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub enum HistoryRange {
+    #[serde(rename = "1h")]
+    #[ts(rename = "1h")]
+    Hour1,
+    #[serde(rename = "24h")]
+    #[ts(rename = "24h")]
+    Hours24,
+    #[serde(rename = "7d")]
+    #[ts(rename = "7d")]
+    Days7,
+    #[serde(rename = "14d")]
+    #[ts(rename = "14d")]
+    Days14,
+}
+
+impl HistoryRange {
+    pub fn duration_secs(self) -> i64 {
+        match self {
+            Self::Hour1 => 3_600,
+            Self::Hours24 => 86_400,
+            Self::Days7 => 604_800,
+            Self::Days14 => 1_209_600,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct HistoryPoint {
+    pub ts: String,
+    #[ts(type = "number")]
+    pub ts_unix_s: i64,
+    pub procs: u32,
+    #[ts(type = "number")]
+    pub commit_bytes: u64,
+    #[ts(type = "number")]
+    pub private_ws_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct AppHistory {
+    pub app_key: String,
+    pub range: HistoryRange,
+    pub points: Vec<HistoryPoint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemHistoryPoint {
+    pub ts: String,
+    pub ts_unix_s: i64,
+    pub commit_total: u64,
+    pub commit_limit: u64,
+    pub phys_total: u64,
+    pub phys_avail: u64,
+}

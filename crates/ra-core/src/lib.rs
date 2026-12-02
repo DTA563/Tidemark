@@ -3,11 +3,13 @@ pub mod model;
 pub mod source;
 
 pub use grouping::{
-    build_pulse, format_unix_utc, group_key, group_processes, is_protected_process,
+    build_pulse, format_unix_utc, group_key, group_processes, group_processes_detailed,
+    is_protected_process, normalize_exe_path,
 };
 pub use model::{
-    AccessLevel, AppGroup, AppTrend, Confidence, LeakAlert, ProcessSample, Pulse, PulseLevel,
-    SystemMemory, SystemSnapshot,
+    AccessLevel, AppGroup, AppHistory, AppTrend, Confidence, GroupedAppSnapshot, HistoryPoint,
+    HistoryRange, LeakAlert, ProcessSample, Pulse, PulseLevel, SystemHistoryPoint, SystemMemory,
+    SystemSnapshot,
 };
 pub use source::{PlatformError, ProcessSource};
 
@@ -154,6 +156,49 @@ mod tests {
     }
 
     #[test]
+    fn normalizes_paths_and_separates_by_publisher() {
+        assert_eq!(
+            normalize_exe_path(r"  \\?\C:/Program Files/Example/app.exe  "),
+            r"C:\Program Files\Example\app.exe"
+        );
+
+        let a = ProcessSample {
+            pid: 1,
+            name: "app.exe".to_string(),
+            exe_path: Some(r"\\?\C:/Program Files/Example/app.exe".to_string()),
+            publisher: Some("Publisher A".to_string()),
+            commit_bytes: 100,
+            private_ws_bytes: 80,
+            is_foreground: false,
+            access: AccessLevel::Full,
+        };
+        let b = ProcessSample {
+            pid: 2,
+            name: "app.exe".to_string(),
+            exe_path: Some(r"C:\Program Files\Example\app.exe".to_string()),
+            publisher: Some("Publisher B".to_string()),
+            commit_bytes: 200,
+            private_ws_bytes: 150,
+            is_foreground: true,
+            access: AccessLevel::Full,
+        };
+
+        assert_ne!(group_key(&a), group_key(&b));
+        let detailed = group_processes_detailed(&[a, b]);
+        assert_eq!(detailed.len(), 2);
+        assert_eq!(
+            detailed[0].exe_path.as_deref(),
+            Some(r"C:\Program Files\Example\app.exe")
+        );
+        assert_eq!(detailed[0].publisher.as_deref(), Some("Publisher B"));
+        assert_eq!(detailed[1].publisher.as_deref(), Some("Publisher A"));
+        assert_eq!(HistoryRange::Hour1.duration_secs(), 3_600);
+        assert_eq!(HistoryRange::Hours24.duration_secs(), 86_400);
+        assert_eq!(HistoryRange::Days7.duration_secs(), 604_800);
+        assert_eq!(HistoryRange::Days14.duration_secs(), 1_209_600);
+    }
+
+    #[test]
     fn export_typescript_bindings() {
         let bindings_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/src/bindings");
         fs::create_dir_all(&bindings_dir).expect("bindings dir should be creatable");
@@ -163,12 +208,16 @@ mod tests {
             .with_large_int("number");
         Pulse::export_all(&cfg).expect("Pulse bindings should export");
         LeakAlert::export_all(&cfg).expect("LeakAlert bindings should export");
+        AppHistory::export_all(&cfg).expect("AppHistory bindings should export");
 
         let barrel = [
             "export type { AccessLevel } from \"./AccessLevel\";",
             "export type { AppGroup } from \"./AppGroup\";",
+            "export type { AppHistory } from \"./AppHistory\";",
             "export type { AppTrend } from \"./AppTrend\";",
             "export type { Confidence } from \"./Confidence\";",
+            "export type { HistoryPoint } from \"./HistoryPoint\";",
+            "export type { HistoryRange } from \"./HistoryRange\";",
             "export type { LeakAlert } from \"./LeakAlert\";",
             "export type { Pulse } from \"./Pulse\";",
             "export type { PulseLevel } from \"./PulseLevel\";",
