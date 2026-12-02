@@ -1,0 +1,73 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { Pulse } from "../bindings";
+
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__?: unknown;
+  }
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && typeof window.__TAURI_INTERNALS__ !== "undefined";
+}
+
+export function createMockPulse(limit = 50): Pulse {
+  const gb = 1024 * 1024 * 1024;
+  const mb = 1024 * 1024;
+  const top = [
+    {
+      key: "c:\\program files\\google\\chrome\\application\\chrome.exe",
+      name: "chrome.exe",
+      procCount: 14,
+      commitBytes: 2.4 * gb,
+      privateWsBytes: 2.1 * gb,
+      trend: "learning" as const,
+      isForeground: true,
+      protected: false,
+      access: "full" as const,
+    },
+    {
+      key: "c:\\users\\user\\appdata\\local\\programs\\microsoft vs code\\code.exe",
+      name: "Code.exe",
+      procCount: 8,
+      commitBytes: 1.3 * gb,
+      privateWsBytes: 1.1 * gb,
+      trend: "learning" as const,
+      isForeground: false,
+      protected: false,
+      access: "full" as const,
+    },
+    {
+      key: "svchost.exe",
+      name: "svchost.exe",
+      procCount: 62,
+      commitBytes: 820 * mb,
+      privateWsBytes: 640 * mb,
+      trend: "learning" as const,
+      isForeground: false,
+      protected: true,
+      access: "limited" as const,
+    },
+  ].slice(0, limit);
+
+  return {
+    ts: new Date().toISOString(),
+    sentence: "Learning your PC — check back in a few hours.",
+    level: "ok",
+    system: {
+      physTotal: 16 * gb,
+      physAvail: 8.6 * gb,
+      commitTotal: 9.2 * gb,
+      commitLimit: 24 * gb,
+      highWaterCommit: 9.2 * gb,
+    },
+    top,
+  };
+}
+
+export async function getPulse(limit = 50): Promise<Pulse> {
+  if (import.meta.env.VITE_MOCK_IPC === "1" || !isTauriRuntime()) {
+    return createMockPulse(limit);
+  }
+  return invoke<Pulse>("get_pulse", { limit });
+}
