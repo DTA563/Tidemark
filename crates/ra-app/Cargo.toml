@@ -14,3 +14,4 @@ ra-store = { path = "../ra-store" }
 serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
+thiserror.workspace = true
