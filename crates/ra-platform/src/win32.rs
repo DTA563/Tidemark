@@ -12,6 +12,10 @@ use windows::Win32::System::ProcessStatus::{
     PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2,
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::UI::Shell::{
+    SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME,
+    QUNS_RUNNING_D3D_FULL_SCREEN,
+};
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +149,18 @@ pub fn foreground_pid() -> Option<u32> {
     // SAFETY: `hwnd` was checked non-null/valid above and `pid` is a valid aligned stack `u32`.
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     (pid != 0).then_some(pid)
+}
+
+pub fn is_quiet_or_fullscreen() -> bool {
+    // SAFETY: `SHQueryUserNotificationState` writes into a stack-allocated out-parameter managed
+    // by the `windows` crate binding and takes no caller-owned pointers or handles.
+    let Ok(state) = (unsafe { SHQueryUserNotificationState() }) else {
+        return false;
+    };
+    matches!(
+        state,
+        QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE | QUNS_QUIET_TIME
+    )
 }
 
 fn query_version_translations(block: &[u8]) -> Vec<(u16, u16)> {

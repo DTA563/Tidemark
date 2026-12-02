@@ -12,6 +12,17 @@ mod win32;
 
 const MAX_PUBLISHER_CACHE_ENTRIES: usize = 2048;
 
+pub fn is_quiet_or_fullscreen() -> bool {
+    #[cfg(windows)]
+    {
+        win32::is_quiet_or_fullscreen()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 pub struct WindowsProcessSource {
     sys: System,
     publisher_cache: HashMap<String, Option<String>>,
@@ -186,5 +197,10 @@ mod tests {
         assert!(mem.commit_bytes > 0);
         assert!(mem.private_ws_bytes > 0);
         assert!(mem.private_ws_bytes <= mem.working_set_bytes);
+    }
+
+    #[test]
+    fn quiet_or_fullscreen_check_returns_cleanly() {
+        let _ = is_quiet_or_fullscreen();
     }
 }
