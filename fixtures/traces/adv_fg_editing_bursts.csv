@@ -1,0 +1,26 @@
+ts_unix_s,app_key,procs,commit_bytes,private_ws_bytes,is_foreground
+1760000000,c:\program files\affinity\photo\photo.exe|serif,1,314572800,262144000,false
+1760000300,c:\program files\affinity\photo\photo.exe|serif,1,314572800,262144000,false
+1760000600,c:\program files\affinity\photo\photo.exe|serif,1,314572800,262144000,false
+1760000900,c:\program files\affinity\photo\photo.exe|serif,1,314572800,262144000,false
+1760001200,c:\program files\affinity\photo\photo.exe|serif,1,356515840,304087040,true
+1760001500,c:\program files\affinity\photo\photo.exe|serif,1,387973120,335544320,false
+1760001800,c:\program files\affinity\photo\photo.exe|serif,1,387973120,335544320,false
+1760002100,c:\program files\affinity\photo\photo.exe|serif,1,419430400,367001600,false
+1760002400,c:\program files\affinity\photo\photo.exe|serif,1,440401920,387973120,false
+1760002700,c:\program files\affinity\photo\photo.exe|serif,1,440401920,387973120,false
+1760003000,c:\program files\affinity\photo\photo.exe|serif,1,440401920,387973120,false
+1760003300,c:\program files\affinity\photo\photo.exe|serif,1,461373440,408944640,true
+1760003600,c:\program files\affinity\photo\photo.exe|serif,1,482344960,429916160,false
+1760003900,c:\program files\affinity\photo\photo.exe|serif,1,482344960,429916160,false
+1760004200,c:\program files\affinity\photo\photo.exe|serif,1,513802240,461373440,false
+1760004500,c:\program files\affinity\photo\photo.exe|serif,1,545259520,492830720,false
+1760004800,c:\program files\affinity\photo\photo.exe|serif,1,545259520,492830720,false
+1760005100,c:\program files\affinity\photo\photo.exe|serif,1,545259520,492830720,false
+1760005400,c:\program files\affinity\photo\photo.exe|serif,1,545259520,492830720,false
+1760005700,c:\program files\affinity\photo\photo.exe|serif,1,566231040,513802240,true
+1760006000,c:\program files\affinity\photo\photo.exe|serif,1,576716800,524288000,false
+1760006300,c:\program files\affinity\photo\photo.exe|serif,1,576716800,524288000,false
+1760006600,c:\program files\affinity\photo\photo.exe|serif,1,602931200,550502400,false
+1760006900,c:\program files\affinity\photo\photo.exe|serif,1,629145600,576716800,false
+1760007200,c:\program files\affinity\photo\photo.exe|serif,1,629145600,576716800,false

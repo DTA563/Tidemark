@@ -1,0 +1,26 @@
+ts_unix_s,app_key,procs,commit_bytes,private_ws_bytes,is_foreground
+1760000000,c:\program files\google\chrome\application\chrome.exe|google llc,12,1048576000,891289600,false
+1760000300,c:\program files\google\chrome\application\chrome.exe|google llc,12,1048576000,891289600,false
+1760000600,c:\program files\google\chrome\application\chrome.exe|google llc,12,1048576000,891289600,false
+1760000900,c:\program files\google\chrome\application\chrome.exe|google llc,12,1048576000,891289600,false
+1760001200,c:\program files\google\chrome\application\chrome.exe|google llc,12,1048576000,891289600,false
+1760001500,c:\program files\google\chrome\application\chrome.exe|google llc,14,1153433600,975175680,true
+1760001800,c:\program files\google\chrome\application\chrome.exe|google llc,15,1237319680,1048576000,false
+1760002100,c:\program files\google\chrome\application\chrome.exe|google llc,15,1237319680,1048576000,false
+1760002400,c:\program files\google\chrome\application\chrome.exe|google llc,15,1237319680,1048576000,false
+1760002700,c:\program files\google\chrome\application\chrome.exe|google llc,15,1237319680,1048576000,false
+1760003000,c:\program files\google\chrome\application\chrome.exe|google llc,15,1237319680,1048576000,false
+1760003300,c:\program files\google\chrome\application\chrome.exe|google llc,17,1342177280,1132462080,false
+1760003600,c:\program files\google\chrome\application\chrome.exe|google llc,18,1426063360,1205862400,false
+1760003900,c:\program files\google\chrome\application\chrome.exe|google llc,18,1426063360,1205862400,false
+1760004200,c:\program files\google\chrome\application\chrome.exe|google llc,18,1426063360,1205862400,false
+1760004500,c:\program files\google\chrome\application\chrome.exe|google llc,18,1426063360,1205862400,false
+1760004800,c:\program files\google\chrome\application\chrome.exe|google llc,18,1426063360,1205862400,false
+1760005100,c:\program files\google\chrome\application\chrome.exe|google llc,20,1530920960,1289748480,false
+1760005400,c:\program files\google\chrome\application\chrome.exe|google llc,21,1614807040,1363148800,false
+1760005700,c:\program files\google\chrome\application\chrome.exe|google llc,21,1614807040,1363148800,false
+1760006000,c:\program files\google\chrome\application\chrome.exe|google llc,21,1614807040,1363148800,false
+1760006300,c:\program files\google\chrome\application\chrome.exe|google llc,21,1614807040,1363148800,false
+1760006600,c:\program files\google\chrome\application\chrome.exe|google llc,21,1614807040,1363148800,false
+1760006900,c:\program files\google\chrome\application\chrome.exe|google llc,21,1614807040,1363148800,false
+1760007200,c:\program files\google\chrome\application\chrome.exe|google llc,21,1614807040,1363148800,false

@@ -1,0 +1,26 @@
+ts_unix_s,app_key,procs,commit_bytes,private_ws_bytes,is_foreground
+1760000000,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,335544320,268435456,false
+1760000300,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,346030080,276824064,false
+1760000600,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,356515840,285212672,false
+1760000900,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,365953024,293601280,false
+1760001200,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,376438784,301989888,false
+1760001500,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,375390208,300941312,false
+1760001800,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,387973120,310378496,false
+1760002100,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,398458880,318767104,false
+1760002400,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,408944640,327155712,false
+1760002700,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,419430400,335544320,false
+1760003000,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,429916160,343932928,false
+1760003300,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,439353344,352321536,false
+1760003600,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,449839104,360710144,false
+1760003900,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,460324864,369098752,false
+1760004200,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,470810624,377487360,false
+1760004500,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,480247808,385875968,false
+1760004800,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,490733568,394264576,false
+1760005100,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,501219328,402653184,false
+1760005400,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,500170752,401604608,false
+1760005700,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,512753664,411041792,false
+1760006000,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,523239424,419430400,false
+1760006300,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,533725184,427819008,false
+1760006600,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,544210944,436207616,false
+1760006900,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,554696704,444596224,false
+1760007200,c:\users\user\appdata\local\slack\slack.exe|slack technologies,6,566231040,452984832,false

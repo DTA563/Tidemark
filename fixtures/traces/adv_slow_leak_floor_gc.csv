@@ -1,0 +1,26 @@
+ts_unix_s,app_key,procs,commit_bytes,private_ws_bytes,is_foreground
+1760000000,c:\apps\telemetry\agent.exe|acme corp,1,104857600,89128960,false
+1760000450,c:\apps\telemetry\agent.exe|acme corp,1,116391936,99614720,false
+1760000900,c:\apps\telemetry\agent.exe|acme corp,1,127926272,110100480,false
+1760001350,c:\apps\telemetry\agent.exe|acme corp,1,139460608,120586240,false
+1760001800,c:\apps\telemetry\agent.exe|acme corp,1,136314880,117440512,false
+1760002250,c:\apps\telemetry\agent.exe|acme corp,1,147849216,127926272,false
+1760002700,c:\apps\telemetry\agent.exe|acme corp,1,159383552,138412032,false
+1760003150,c:\apps\telemetry\agent.exe|acme corp,1,170917888,148897792,false
+1760003600,c:\apps\telemetry\agent.exe|acme corp,1,167772160,145752064,false
+1760004050,c:\apps\telemetry\agent.exe|acme corp,1,179306496,156237824,false
+1760004500,c:\apps\telemetry\agent.exe|acme corp,1,190840832,166723584,false
+1760004950,c:\apps\telemetry\agent.exe|acme corp,1,202375168,177209344,false
+1760005400,c:\apps\telemetry\agent.exe|acme corp,1,199229440,174063616,false
+1760005850,c:\apps\telemetry\agent.exe|acme corp,1,210763776,184549376,false
+1760006300,c:\apps\telemetry\agent.exe|acme corp,1,222298112,195035136,false
+1760006750,c:\apps\telemetry\agent.exe|acme corp,1,233832448,205520896,false
+1760007200,c:\apps\telemetry\agent.exe|acme corp,1,230686720,202375168,false
+1760007650,c:\apps\telemetry\agent.exe|acme corp,1,242221056,212860928,false
+1760008100,c:\apps\telemetry\agent.exe|acme corp,1,253755392,223346688,false
+1760008550,c:\apps\telemetry\agent.exe|acme corp,1,265289728,233832448,false
+1760009000,c:\apps\telemetry\agent.exe|acme corp,1,262144000,230686720,false
+1760009450,c:\apps\telemetry\agent.exe|acme corp,1,273678336,241172480,false
+1760009900,c:\apps\telemetry\agent.exe|acme corp,1,285212672,251658240,false
+1760010350,c:\apps\telemetry\agent.exe|acme corp,1,296747008,262144000,false
+1760010800,c:\apps\telemetry\agent.exe|acme corp,1,293601280,258998272,false
