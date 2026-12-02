@@ -2,10 +2,10 @@ use std::fs;
 use std::path::Path;
 
 use ra_core::{
-    extract_app_name_from_key, format_unix_utc, Confidence, GroupedAppSnapshot, HistoryPoint,
-    LeakAlert, SystemHistoryPoint, SystemMemory,
+    extract_app_name_from_key, format_unix_utc, AppSettings, Confidence, GroupedAppSnapshot,
+    HistoryPoint, LeakAlert, SnoozedApp, SystemHistoryPoint, SystemMemory,
 };
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use thiserror::Error;
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -555,6 +555,194 @@ impl Store {
             Ok(None)
         }
     }
+
+    pub fn get_settings(&self) -> Result<AppSettings, StoreError> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM setting WHERE key = 'app_settings'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(query_err)?;
+
+        match raw {
+            Some(json) => serde_json::from_str(&json).map_err(query_err),
+            None => Ok(AppSettings::default()),
+        }
+    }
+
+    pub fn set_settings(&mut self, settings: &AppSettings) -> Result<(), StoreError> {
+        let json = serde_json::to_string(settings).map_err(query_err)?;
+        self.conn
+            .execute(
+                "INSERT INTO setting(key, value)
+                 VALUES('app_settings', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![json],
+            )
+            .map_err(query_err)?;
+        Ok(())
+    }
+
+    pub fn list_snoozes(&self) -> Result<Vec<SnoozedApp>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT a.key, a.name, s.until, s.mode
+                 FROM snooze s
+                 INNER JOIN app a ON a.id = s.app_id
+                 ORDER BY a.name ASC, a.key ASC",
+            )
+            .map_err(query_err)?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                let app_key: String = row.get(0)?;
+                let raw_name: String = row.get(1)?;
+                let until: i64 = row.get(2)?;
+                let mode: String = row.get(3)?;
+                let app_name = if raw_name.trim().is_empty() {
+                    extract_app_name_from_key(&app_key).to_string()
+                } else {
+                    raw_name
+                };
+                let until_ts = if mode == "ignore" || until == i64::MAX {
+                    None
+                } else {
+                    Some(format_unix_utc(until))
+                };
+                Ok(SnoozedApp {
+                    app_key,
+                    app_name,
+                    until_ts,
+                    mode,
+                })
+            })
+            .map_err(query_err)?;
+
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row.map_err(query_err)?);
+        }
+        Ok(items)
+    }
+
+    pub fn clear_snooze(&mut self, app_key: &str) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "DELETE FROM snooze
+                 WHERE app_id IN (SELECT id FROM app WHERE key = ?1)",
+                params![app_key],
+            )
+            .map_err(query_err)?;
+        Ok(())
+    }
+
+    pub fn export_csv(&self) -> Result<String, StoreError> {
+        use std::fmt::Write as _;
+
+        let mut out = String::from(
+            "kind,ts,ts_unix_s,app_key,app_name,procs,commit_bytes,private_ws_bytes,commit_total,commit_limit,phys_total,phys_avail\n",
+        );
+
+        let mut sys_stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT ts, commit_total, commit_limit, phys_total, phys_avail
+                 FROM (
+                     SELECT ts, commit_total, commit_limit, phys_total, phys_avail
+                     FROM sys_sample
+                     ORDER BY ts DESC
+                     LIMIT 5000
+                 )
+                 ORDER BY ts ASC",
+            )
+            .map_err(query_err)?;
+        let sys_rows = sys_stmt
+            .query_map([], |row| {
+                let ts_unix_s: i64 = row.get(0)?;
+                let commit_total: i64 = row.get(1)?;
+                let commit_limit: i64 = row.get(2)?;
+                let phys_total: i64 = row.get(3)?;
+                let phys_avail: i64 = row.get(4)?;
+                Ok((
+                    ts_unix_s,
+                    commit_total,
+                    commit_limit,
+                    phys_total,
+                    phys_avail,
+                ))
+            })
+            .map_err(query_err)?;
+
+        for row in sys_rows {
+            let (ts_unix_s, commit_total, commit_limit, phys_total, phys_avail) =
+                row.map_err(query_err)?;
+            let ts = format_unix_utc(ts_unix_s);
+            let _ = writeln!(
+                out,
+                "system,{},{ts_unix_s},,,,,,{},{},{},{}",
+                csv_escape(&ts),
+                i64_to_u64(commit_total),
+                i64_to_u64(commit_limit),
+                i64_to_u64(phys_total),
+                i64_to_u64(phys_avail),
+            );
+        }
+
+        let mut app_stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT ts, key, name, procs, commit_b, ws_b
+                 FROM (
+                     SELECT s.ts, a.key, a.name, s.procs, s.commit_b, s.ws_b
+                     FROM sample s
+                     INNER JOIN app a ON a.id = s.app_id
+                     ORDER BY s.ts DESC, a.key ASC
+                     LIMIT 20000
+                 )
+                 ORDER BY ts ASC, key ASC",
+            )
+            .map_err(query_err)?;
+        let app_rows = app_stmt
+            .query_map([], |row| {
+                let ts_unix_s: i64 = row.get(0)?;
+                let key: String = row.get(1)?;
+                let name: String = row.get(2)?;
+                let procs: i64 = row.get(3)?;
+                let commit_b: i64 = row.get(4)?;
+                let ws_b: i64 = row.get(5)?;
+                Ok((ts_unix_s, key, name, procs, commit_b, ws_b))
+            })
+            .map_err(query_err)?;
+
+        for row in app_rows {
+            let (ts_unix_s, key, name, procs, commit_b, ws_b) = row.map_err(query_err)?;
+            let ts = format_unix_utc(ts_unix_s);
+            let _ = writeln!(
+                out,
+                "app,{},{ts_unix_s},{},{},{},{},{},,,,",
+                csv_escape(&ts),
+                csv_escape(&key),
+                csv_escape(&name),
+                i64_to_u32(procs),
+                i64_to_u64(commit_b),
+                i64_to_u64(ws_b),
+            );
+        }
+
+        Ok(out)
+    }
+}
+
+fn csv_escape(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
 }
 
 fn ensure_app_id(tx: &Transaction<'_>, app_key: &str, first_seen: i64) -> Result<i64, StoreError> {
@@ -962,5 +1150,69 @@ mod tests {
                 .expect("snooze after wipe"),
             None
         );
+    }
+
+    #[test]
+    fn persists_settings_and_manages_snooze_list() {
+        let mut store = Store::open_in_memory().expect("in-memory store");
+        let defaults = store.get_settings().expect("default settings");
+        assert_eq!(defaults, AppSettings::default());
+        assert_eq!(defaults.retention_days, 14);
+        assert_eq!(defaults.sensitivity, ra_core::Sensitivity::Balanced);
+
+        let updated = AppSettings {
+            onboarding_completed: true,
+            start_with_windows: true,
+            reduce_transparency: true,
+            expert_mode: true,
+            sensitivity: ra_core::Sensitivity::Sensitive,
+            retention_days: 30,
+        };
+        store.set_settings(&updated).expect("set settings");
+        assert_eq!(store.get_settings().expect("read back settings"), updated);
+
+        let app_a = r"c:\apps\alpha.exe|acme";
+        let app_b = r"c:\apps\beta.exe|acme";
+        store
+            .set_snooze(app_a, 1_760_010_800, "snooze")
+            .expect("snooze alpha");
+        store
+            .set_snooze(app_b, i64::MAX, "ignore")
+            .expect("ignore beta");
+
+        let list = store.list_snoozes().expect("list snoozes");
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].app_key, app_a);
+        assert_eq!(list[0].mode, "snooze");
+        assert_eq!(list[0].until_ts.as_deref(), Some("2025-10-09T11:53:20Z"));
+        assert_eq!(list[1].app_key, app_b);
+        assert_eq!(list[1].mode, "ignore");
+        assert_eq!(list[1].until_ts, None);
+
+        store.clear_snooze(app_a).expect("clear snooze alpha");
+        let after_clear = store.list_snoozes().expect("list after clear");
+        assert_eq!(after_clear.len(), 1);
+        assert_eq!(after_clear[0].app_key, app_b);
+    }
+
+    #[test]
+    fn exports_csv_with_system_and_app_samples() {
+        let mut store = Store::open_in_memory().expect("in-memory store");
+        let mut batch = make_batch(1_760_000_000, 1_000, 800, 2);
+        batch.apps[0].group.name = "Demo, \"Quoted\" App".to_string();
+        store.record_batches(&[batch]).expect("record batch");
+
+        let csv = store.export_csv().expect("export csv");
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(
+            lines[0],
+            "kind,ts,ts_unix_s,app_key,app_name,procs,commit_bytes,private_ws_bytes,commit_total,commit_limit,phys_total,phys_avail"
+        );
+        assert!(lines[1].starts_with("system,"));
+        assert!(lines[1].ends_with(",2000,32000,16000,8000"));
+        assert!(lines[2].starts_with("app,"));
+        assert!(lines[2].contains("\"Demo, \"\"Quoted\"\" App\""));
+        assert!(lines[2].contains(",2,1000,800,,,,"));
     }
 }
