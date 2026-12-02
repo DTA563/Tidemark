@@ -1,0 +1,147 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-draft-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Generate TypeScript IPC bindings
+        run: cargo test -p ra-core
+
+      - name: Install UI dependencies
+        run: npm --prefix ui ci --ignore-scripts
+
+      - name: Build UI
+        run: npm --prefix ui run build
+
+      - name: Glass UI contrast check
+        run: node .agents/skills/glass-ui/scripts/contrast.mjs
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      # Plain Rust release build only (lto=true, codegen-units=1, strip=true in Cargo.toml).
+      # NEVER pack or obfuscate with UPX. Release MUST remain a draft until human approval.
+      - name: Build per-user NSIS installer (draft release)
+        id: tauri_build
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: crates/ra-app
+          tagName: v__VERSION__
+          releaseName: "Tidemark v__VERSION__"
+          releaseBody: "Draft release awaiting human approval, SignPath code signing, SHA-256 verification, and VirusTotal scan before publishing."
+          releaseDraft: true
+          prerelease: false
+          args: "--bundles nsis"
+
+      - name: Package portable ZIP and collect artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $conf = Get-Content crates/ra-app/tauri.conf.json -Raw | ConvertFrom-Json
+          $version = $conf.version
+          "TIDEMARK_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+          $portableDir = "artifacts/portable-staging"
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+
+          Copy-Item "target/release/ra-app.exe" -Destination "$portableDir/ra-app.exe"
+          foreach ($doc in @("README.md", "PRIVACY.md", "LICENSE-MIT", "LICENSE-APACHE")) {
+            if (Test-Path $doc) {
+              Copy-Item $doc -Destination "$portableDir/$doc"
+            }
+          }
+
+          $zipPath = "artifacts/tidemark-v$version-windows-x64-portable.zip"
+          Compress-Archive -Path "$portableDir/*" -DestinationPath $zipPath -Force
+          Remove-Item -Recurse -Force $portableDir
+
+          $installer = Get-ChildItem -Path "target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $installer) {
+            throw "Expected NSIS installer in target/release/bundle/nsis"
+          }
+          Copy-Item $installer.FullName -Destination "artifacts/$($installer.Name)"
+
+      - name: Install cargo-cyclonedx
+        run: cargo install cargo-cyclonedx --locked
+
+      - name: Generate CycloneDX SBOM
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo cyclonedx --manifest-path crates/ra-app/Cargo.toml --format json --override-filename tidemark-sbom
+          Copy-Item "crates/ra-app/tidemark-sbom.json" -Destination "artifacts/tidemark-sbom.json"
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $items = Get-ChildItem -Path artifacts -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name
+          $lines = foreach ($item in $items) {
+            $hash = (Get-FileHash -Path $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($item.Name)"
+          }
+          $lines | Out-File -FilePath "artifacts/SHA256SUMS.txt" -Encoding utf8NoBOM
+
+      - name: Upload portable ZIP, SBOM, and SHA256SUMS.txt to draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "v$env:TIDEMARK_VERSION"
+          gh release upload $tag `
+            "artifacts/tidemark-v$env:TIDEMARK_VERSION-windows-x64-portable.zip" `
+            "artifacts/tidemark-sbom.json" `
+            "artifacts/SHA256SUMS.txt" `
+            --clobber
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "artifacts/*"
+
+      # =========================================================================
+      # HUMAN APPROVAL GATE — DO NOT AUTO-SIGN OR AUTO-PUBLISH
+      # =========================================================================
+      # Before publishing the draft release:
+      # 1. Project owner reviews build logs, artifacts, and SBOM.
+      # 2. Submit unsigned draft artifacts to SignPath Foundation OSS signing
+      #    pipeline (requires manual SignPath approval gate & project enrollment):
+      #      - uses: signpath/github-action-submit-signing-request@v1
+      #        with:
+      #          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+      #          organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+      #          project-slug: tidemark
+      #          signing-policy-slug: release-signing
+      #          artifact-configuration-slug: nsis-and-portable
+      # 3. Verify signed binaries (`signtool verify /pa`) and scan on VirusTotal.
+      # 4. Recompute SHA256SUMS.txt over signed binaries and publish manually.
+      # =========================================================================

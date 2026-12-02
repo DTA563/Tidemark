@@ -44,6 +44,12 @@ jobs:
       - name: Glass UI contrast check
         run: node .agents/skills/glass-ui/scripts/contrast.mjs
 
+      - name: Install Playwright Chromium
+        run: npx --prefix ui playwright install chromium
+
+      - name: UI Playwright E2E and accessibility tests
+        run: node ui/node_modules/@playwright/test/cli.js test --config=ui/playwright.config.ts
+
       - name: Rust format check
         run: cargo fmt --check
 
@@ -52,3 +58,8 @@ jobs:
 
       - name: Rust workspace tests
         run: cargo test --workspace
+
+      - name: Cargo deny audit
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check

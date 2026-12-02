@@ -1,3 +1,6 @@
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+
 [advisories]
 version = 2
 
@@ -10,6 +13,7 @@ allow = [
   "BSD-2-Clause",
   "BSD-3-Clause",
   "ISC",
+  "MPL-2.0",
   "Unicode-3.0",
   "Zlib",
 ]
@@ -20,6 +24,11 @@ deny = [
   { name = "reqwest" },
   { name = "hyper" },
   { name = "ureq" },
+  { name = "tokio-tungstenite" },
+  { name = "curl" },
+  { name = "isahc" },
+  { name = "attohttpc" },
+  { name = "surf" },
 ]
 
 [sources]
