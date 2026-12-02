@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+#[cfg(not(windows))]
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ra_core::{
@@ -9,6 +11,32 @@ use sysinfo::{MemoryRefreshKind, ProcessRefreshKind, ProcessesToUpdate, System, 
 
 #[cfg(windows)]
 mod win32;
+
+#[cfg(windows)]
+pub use win32::{format_autostart_command, is_autostart_enabled, set_autostart};
+
+#[cfg(not(windows))]
+pub fn format_autostart_command(exe_path: &Path) -> String {
+    let raw = exe_path.to_string_lossy();
+    let trimmed = raw.trim();
+    let normalized = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+    format!("\"{normalized}\" --minimized")
+}
+
+#[cfg(not(windows))]
+pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), PlatformError> {
+    if enabled && exe_path.to_string_lossy().trim().is_empty() {
+        return Err(PlatformError::SystemMetrics(
+            "autostart executable path cannot be empty".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn is_autostart_enabled() -> Result<bool, PlatformError> {
+    Ok(false)
+}
 
 const MAX_PUBLISHER_CACHE_ENTRIES: usize = 2048;
 
@@ -202,5 +230,16 @@ mod tests {
     #[test]
     fn quiet_or_fullscreen_check_returns_cleanly() {
         let _ = is_quiet_or_fullscreen();
+    }
+
+    #[test]
+    fn read_only_autostart_check_returns_cleanly_without_mutating_registry() {
+        match is_autostart_enabled() {
+            Ok(_) => {}
+            Err(PlatformError::SystemMetrics(msg)) => {
+                assert!(!msg.is_empty());
+            }
+            Err(other) => panic!("unexpected error variant: {other}"),
+        }
     }
 }
