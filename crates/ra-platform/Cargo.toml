@@ -6,4 +6,5 @@ license.workspace = true
 
 [dependencies]
 ra-core = { path = "../ra-core" }
+sysinfo.workspace = true
 thiserror.workspace = true
