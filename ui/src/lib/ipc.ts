@@ -1,5 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AppHistory, HistoryRange, LeakAlert, Pulse } from "../bindings";
+import { listen } from "@tauri-apps/api/event";
+import type {
+  AppGroup,
+  AppHistory,
+  AppSettings,
+  HistoryRange,
+  LeakAlert,
+  Pulse,
+  SnoozedApp,
+  SystemHistory,
+} from "../bindings";
 
 declare global {
   interface Window {
@@ -11,62 +21,240 @@ export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && typeof window.__TAURI_INTERNALS__ !== "undefined";
 }
 
+function isMockMode(): boolean {
+  return import.meta.env.VITE_MOCK_IPC === "1" || !isTauriRuntime();
+}
+
+export function getUrlFlag(name: string): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+  const params = new URLSearchParams(window.location.search);
+  const val = params.get(name);
+  return val === "1" || val === "true";
+}
+
+const GB = 1024 * 1024 * 1024;
+const MB = 1024 * 1024;
+
+const DEFAULT_SETTINGS: AppSettings = {
+  onboardingCompleted: false,
+  startWithWindows: false,
+  reduceTransparency: false,
+  expertMode: false,
+  sensitivity: "balanced",
+  retentionDays: 14,
+};
+
+const SETTINGS_STORAGE_KEY = "tidemark.mock.settings.v1";
+
+interface MockState {
+  settings: AppSettings;
+  snoozes: SnoozedApp[];
+  paused: boolean;
+  wiped: boolean;
+}
+
+function loadPersistedMockSettings(): AppSettings {
+  if (typeof window === "undefined" || !window.localStorage) {
+    return { ...DEFAULT_SETTINGS };
+  }
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) {
+      return { ...DEFAULT_SETTINGS };
+    }
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    return { ...DEFAULT_SETTINGS, ...parsed };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+function savePersistedMockSettings(settings: AppSettings): void {
+  if (typeof window === "undefined" || !window.localStorage) {
+    return;
+  }
+  try {
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage quota or private mode failures.
+  }
+}
+
+let mockState: MockState = {
+  settings: loadPersistedMockSettings(),
+  snoozes: [],
+  paused: false,
+  wiped: false,
+};
+
+export function resetMockIpcState(): void {
+  if (typeof window !== "undefined" && window.localStorage) {
+    try {
+      window.localStorage.removeItem(SETTINGS_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors in tests.
+    }
+  }
+  mockState = {
+    settings: { ...DEFAULT_SETTINGS },
+    snoozes: [],
+    paused: false,
+    wiped: false,
+  };
+}
+
+const MOCK_SLACK_KEY = "c:\\users\\user\\appdata\\local\\slack\\slack.exe";
+
+const BASE_APPS: AppGroup[] = [
+  {
+    key: "c:\\program files\\google\\chrome\\application\\chrome.exe",
+    name: "chrome.exe",
+    procCount: 14,
+    commitBytes: 2.4 * GB,
+    privateWsBytes: 2.1 * GB,
+    trend: "steady",
+    isForeground: true,
+    protected: false,
+    access: "full",
+  },
+  {
+    key: "c:\\users\\user\\appdata\\local\\programs\\microsoft vs code\\code.exe",
+    name: "Code.exe",
+    procCount: 8,
+    commitBytes: 1.3 * GB,
+    privateWsBytes: 1.1 * GB,
+    trend: "steady",
+    isForeground: false,
+    protected: false,
+    access: "full",
+  },
+  {
+    key: MOCK_SLACK_KEY,
+    name: "Slack.exe",
+    procCount: 6,
+    commitBytes: 1.45 * GB,
+    privateWsBytes: 1.18 * GB,
+    trend: "steady",
+    isForeground: false,
+    protected: false,
+    access: "full",
+  },
+  {
+    key: "c:\\program files\\nodejs\\node.exe",
+    name: "node.exe",
+    procCount: 3,
+    commitBytes: 760 * MB,
+    privateWsBytes: 620 * MB,
+    trend: "steady",
+    isForeground: false,
+    protected: false,
+    access: "full",
+  },
+  {
+    key: "svchost.exe",
+    name: "svchost.exe",
+    procCount: 62,
+    commitBytes: 820 * MB,
+    privateWsBytes: 640 * MB,
+    trend: "steady",
+    isForeground: false,
+    protected: true,
+    access: "limited",
+  },
+  {
+    key: "c:\\windows\\explorer.exe",
+    name: "explorer.exe",
+    procCount: 2,
+    commitBytes: 340 * MB,
+    privateWsBytes: 260 * MB,
+    trend: "steady",
+    isForeground: false,
+    protected: false,
+    access: "full",
+  },
+  {
+    key: "c:\\users\\user\\appdata\\local\\microsoft\\teams\\teams.exe",
+    name: "Teams.exe",
+    procCount: 5,
+    commitBytes: 510 * MB,
+    privateWsBytes: 410 * MB,
+    trend: "falling",
+    isForeground: false,
+    protected: false,
+    access: "full",
+  },
+];
+
+function getActiveMockAlerts(): LeakAlert[] {
+  if (!getUrlFlag("mockAlert") || mockState.wiped) {
+    return [];
+  }
+  const hiddenKeys = new Set(mockState.snoozes.map((entry) => entry.appKey));
+  if (hiddenKeys.has(MOCK_SLACK_KEY)) {
+    return [];
+  }
+  return [
+    {
+      id: "mock-alert-slack",
+      appKey: MOCK_SLACK_KEY,
+      since: new Date(Date.now() - 120 * 60 * 1000).toISOString(),
+      slopeBytesPerHour: 450 * MB,
+      growthBytes: 900 * MB,
+      windowMinutes: 120,
+      confidence: "high",
+      ruleId: "steady_private_growth_2h",
+    },
+  ];
+}
+
 export function createMockPulse(limit = 50): Pulse {
-  const gb = 1024 * 1024 * 1024;
-  const mb = 1024 * 1024;
-  const top = [
-    {
-      key: "c:\\program files\\google\\chrome\\application\\chrome.exe",
-      name: "chrome.exe",
-      procCount: 14,
-      commitBytes: 2.4 * gb,
-      privateWsBytes: 2.1 * gb,
-      trend: "learning" as const,
-      isForeground: true,
-      protected: false,
-      access: "full" as const,
-    },
-    {
-      key: "c:\\users\\user\\appdata\\local\\programs\\microsoft vs code\\code.exe",
-      name: "Code.exe",
-      procCount: 8,
-      commitBytes: 1.3 * gb,
-      privateWsBytes: 1.1 * gb,
-      trend: "learning" as const,
-      isForeground: false,
-      protected: false,
-      access: "full" as const,
-    },
-    {
-      key: "svchost.exe",
-      name: "svchost.exe",
-      procCount: 62,
-      commitBytes: 820 * mb,
-      privateWsBytes: 640 * mb,
-      trend: "learning" as const,
-      isForeground: false,
-      protected: true,
-      access: "limited" as const,
-    },
-  ].slice(0, limit);
+  const alerts = getActiveMockAlerts();
+  const hasAlert = alerts.length > 0;
+  const alertedKeys = new Set(alerts.map((a) => a.appKey));
+
+  const top = BASE_APPS.map((app) => {
+    if (mockState.wiped) {
+      return { ...app, trend: "learning" as const };
+    }
+    if (alertedKeys.has(app.key)) {
+      return { ...app, trend: "rising" as const };
+    }
+    return { ...app };
+  }).slice(0, limit);
+
+  let sentence = "Plenty of room. Nothing is climbing.";
+  let level: Pulse["level"] = "ok";
+
+  if (mockState.paused) {
+    sentence = "Monitoring is paused. Resume anytime to keep watching.";
+    level = "ok";
+  } else if (mockState.wiped) {
+    sentence = "Learning your PC — check back in a few hours.";
+    level = "ok";
+  } else if (hasAlert) {
+    sentence = "Slack.exe has grown by 900 MB over 2 h.";
+    level = "attention";
+  }
 
   return {
     ts: new Date().toISOString(),
-    sentence: "Learning your PC — check back in a few hours.",
-    level: "ok",
+    sentence,
+    level,
     system: {
-      physTotal: 16 * gb,
-      physAvail: 8.6 * gb,
-      commitTotal: 9.2 * gb,
-      commitLimit: 24 * gb,
-      highWaterCommit: 9.2 * gb,
+      physTotal: 16 * GB,
+      physAvail: hasAlert ? 6.8 * GB : 8.6 * GB,
+      commitTotal: hasAlert ? 11.4 * GB : 9.2 * GB,
+      commitLimit: 24 * GB,
+      highWaterCommit: hasAlert ? 11.8 * GB : 9.6 * GB,
     },
     top,
   };
 }
 
 export async function getPulse(limit = 50): Promise<Pulse> {
-  if (import.meta.env.VITE_MOCK_IPC === "1" || !isTauriRuntime()) {
+  if (isMockMode()) {
     return createMockPulse(limit);
   }
   return invoke<Pulse>("get_pulse", { limit });
@@ -74,26 +262,42 @@ export async function getPulse(limit = 50): Promise<Pulse> {
 
 const RANGE_SECONDS: Record<HistoryRange, number> = {
   "1h": 3600,
+  "6h": 21600,
   "24h": 86400,
   "7d": 604800,
   "14d": 1209600,
 };
 
 export function createMockHistory(appKey: string, range: HistoryRange = "1h"): AppHistory {
+  if (mockState.wiped) {
+    return { appKey, range, points: [] };
+  }
   const nowS = Math.floor(Date.now() / 1000);
   const spanS = RANGE_SECONDS[range];
-  const count = 12;
+  const count = 18;
   const stepS = Math.max(10, Math.floor(spanS / count));
-  const mb = 1024 * 1024;
+
+  const matched = BASE_APPS.find((item) => item.key === appKey);
+  const baseCommit = matched ? matched.commitBytes : 600 * MB;
+  const baseWs = matched ? matched.privateWsBytes : 480 * MB;
+  const isRising = appKey === MOCK_SLACK_KEY && getUrlFlag("mockAlert");
 
   const points = Array.from({ length: count }, (_, idx) => {
     const tsUnixS = nowS - (count - 1 - idx) * stepS;
+    const progress = idx / Math.max(1, count - 1);
+    const deltaCommit = isRising
+      ? Math.round((progress - 1) * 900 * MB)
+      : Math.round(Math.sin(idx * 0.65) * 24 * MB);
+    const deltaWs = isRising
+      ? Math.round((progress - 1) * 760 * MB)
+      : Math.round(Math.sin(idx * 0.65) * 18 * MB);
+
     return {
       ts: new Date(tsUnixS * 1000).toISOString(),
       tsUnixS,
-      procs: 4,
-      commitBytes: (500 + idx * 12) * mb,
-      privateWsBytes: (420 + idx * 8) * mb,
+      procs: matched ? matched.procCount : 4,
+      commitBytes: Math.max(64 * MB, baseCommit + deltaCommit),
+      privateWsBytes: Math.max(48 * MB, baseWs + deltaWs),
     };
   });
 
@@ -105,29 +309,198 @@ export function createMockHistory(appKey: string, range: HistoryRange = "1h"): A
 }
 
 export async function getHistory(appKey: string, range: HistoryRange = "1h"): Promise<AppHistory> {
-  if (import.meta.env.VITE_MOCK_IPC === "1" || !isTauriRuntime()) {
+  if (isMockMode()) {
     return createMockHistory(appKey, range);
   }
   return invoke<AppHistory>("get_history", { appKey, range });
 }
 
+export function createMockSystemHistory(range: HistoryRange = "1h"): SystemHistory {
+  if (mockState.wiped) {
+    return { range, points: [] };
+  }
+  const nowS = Math.floor(Date.now() / 1000);
+  const spanS = RANGE_SECONDS[range];
+  const count = 24;
+  const stepS = Math.max(15, Math.floor(spanS / count));
+  const hasAlert = getActiveMockAlerts().length > 0;
+  const physTotal = 16 * GB;
+  const commitLimit = 24 * GB;
+
+  const points = Array.from({ length: count }, (_, idx) => {
+    const tsUnixS = nowS - (count - 1 - idx) * stepS;
+    const progress = idx / Math.max(1, count - 1);
+    const wave = Math.sin(idx * 0.5) * 0.14 * GB;
+    const commitTotal = hasAlert
+      ? Math.round(9.4 * GB + progress * 2.0 * GB + wave * 0.4)
+      : Math.round(9.1 * GB + wave);
+    const physAvail = hasAlert
+      ? Math.round(8.2 * GB - progress * 1.4 * GB)
+      : Math.round(8.6 * GB - wave * 0.5);
+
+    return {
+      ts: new Date(tsUnixS * 1000).toISOString(),
+      tsUnixS,
+      commitTotal,
+      commitLimit,
+      physTotal,
+      physAvail: Math.max(1 * GB, physAvail),
+    };
+  });
+
+  return { range, points };
+}
+
+export async function getSystemHistory(range: HistoryRange = "1h"): Promise<SystemHistory> {
+  if (isMockMode()) {
+    return createMockSystemHistory(range);
+  }
+  return invoke<SystemHistory>("get_system_history", { range });
+}
+
 export async function listAlerts(): Promise<LeakAlert[]> {
-  if (import.meta.env.VITE_MOCK_IPC === "1" || !isTauriRuntime()) {
-    return [];
+  if (isMockMode()) {
+    return getActiveMockAlerts();
   }
   return invoke<LeakAlert[]>("list_alerts");
 }
 
 export async function snoozeApp(appKey: string, minutes: number): Promise<void> {
-  if (import.meta.env.VITE_MOCK_IPC === "1" || !isTauriRuntime()) {
+  if (isMockMode()) {
+    const app = BASE_APPS.find((a) => a.key === appKey);
+    const untilTs = new Date(Date.now() + minutes * 60 * 1000).toISOString();
+    mockState.snoozes = [
+      ...mockState.snoozes.filter((entry) => entry.appKey !== appKey),
+      {
+        appKey,
+        appName: app?.name ?? appKey,
+        untilTs,
+        mode: "snoozed",
+      },
+    ];
     return;
   }
   return invoke<void>("snooze", { appKey, minutes });
 }
 
 export async function ignoreApp(appKey: string): Promise<void> {
-  if (import.meta.env.VITE_MOCK_IPC === "1" || !isTauriRuntime()) {
+  if (isMockMode()) {
+    const app = BASE_APPS.find((a) => a.key === appKey);
+    mockState.snoozes = [
+      ...mockState.snoozes.filter((entry) => entry.appKey !== appKey),
+      {
+        appKey,
+        appName: app?.name ?? appKey,
+        untilTs: null,
+        mode: "ignored",
+      },
+    ];
     return;
   }
   return invoke<void>("ignore", { appKey });
+}
+
+export async function listSnoozes(): Promise<SnoozedApp[]> {
+  if (isMockMode()) {
+    return [...mockState.snoozes];
+  }
+  return invoke<SnoozedApp[]>("list_snoozes");
+}
+
+export async function clearSnooze(appKey: string): Promise<void> {
+  if (isMockMode()) {
+    mockState.snoozes = mockState.snoozes.filter((entry) => entry.appKey !== appKey);
+    return;
+  }
+  return invoke<void>("clear_snooze", { appKey });
+}
+
+export async function getSettings(): Promise<AppSettings> {
+  if (isMockMode()) {
+    const current = { ...mockState.settings };
+    if (getUrlFlag("skipOnboarding")) {
+      current.onboardingCompleted = true;
+    }
+    return current;
+  }
+  const settings = await invoke<AppSettings>("get_settings");
+  if (getUrlFlag("skipOnboarding")) {
+    return { ...settings, onboardingCompleted: true };
+  }
+  return settings;
+}
+
+export async function setSettings(settings: AppSettings): Promise<void> {
+  if (isMockMode()) {
+    mockState.settings = { ...settings };
+    savePersistedMockSettings(mockState.settings);
+    return;
+  }
+  return invoke<void>("set_settings", { settings });
+}
+
+export async function exportCsv(): Promise<string> {
+  if (isMockMode()) {
+    const history = createMockSystemHistory("24h");
+    const header = "timestamp,scope,app_name,commit_bytes,private_ws_bytes,phys_avail_bytes";
+    const sysRows = history.points.map(
+      (pt) => `${pt.ts},system,System,${pt.commitTotal},0,${pt.physAvail}`,
+    );
+    const appRows = BASE_APPS.map(
+      (app) =>
+        `${new Date().toISOString()},app,${app.name},${Math.round(app.commitBytes)},${Math.round(app.privateWsBytes)},0`,
+    );
+    return [header, ...sysRows, ...appRows].join("\n");
+  }
+  return invoke<string>("export_csv");
+}
+
+export async function wipeData(): Promise<void> {
+  if (isMockMode()) {
+    mockState.wiped = true;
+    mockState.snoozes = [];
+    return;
+  }
+  return invoke<void>("wipe_data");
+}
+
+export async function setPaused(paused: boolean): Promise<void> {
+  if (isMockMode()) {
+    mockState.paused = paused;
+    return;
+  }
+  return invoke<void>("set_paused", { paused });
+}
+
+export async function isPaused(): Promise<boolean> {
+  if (isMockMode()) {
+    return mockState.paused;
+  }
+  return invoke<boolean>("is_paused");
+}
+
+export async function subscribePulse(onPulse: (pulse: Pulse) => void): Promise<() => void> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  try {
+    return await listen<Pulse>("pulse", (event) => {
+      onPulse(event.payload);
+    });
+  } catch {
+    return () => {};
+  }
+}
+
+export async function subscribeAlert(onAlert: (alert: LeakAlert) => void): Promise<() => void> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  try {
+    return await listen<LeakAlert>("alert", (event) => {
+      onAlert(event.payload);
+    });
+  } catch {
+    return () => {};
+  }
 }

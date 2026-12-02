@@ -4,8 +4,8 @@
   --ink-0: #070b10;
   --ink-1: #0b1218;
   --ink-2: #101a22;
-  --glass-1: rgba(16, 26, 34, 0.66);
-  --glass-2: rgba(20, 32, 42, 0.84);
+  --glass-1: rgba(16, 26, 34, 0.82);
+  --glass-2: rgba(20, 32, 42, 0.90);
   --line: rgba(160, 220, 235, 0.14);
   --line-hi: rgba(160, 220, 235, 0.28);
   --text-1: #e9f3f6;
@@ -23,6 +23,12 @@
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
 html,
 body {
   margin: 0;
@@ -32,12 +38,12 @@ body {
     radial-gradient(60% 45% at 15% 10%, rgba(61, 214, 198, 0.12), transparent 70%),
     radial-gradient(45% 40% at 88% 12%, rgba(242, 177, 76, 0.06), transparent 70%);
   color: var(--text-1);
-  font-family: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  font-family: "Bricolage Grotesque Variable", "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
 .tabular-nums {
-  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
 }
 
@@ -54,12 +60,40 @@ body {
   backdrop-filter: blur(var(--blur-2)) saturate(140%);
   border: 1px solid var(--line-hi);
   border-radius: var(--r-2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 16px 40px rgba(0, 0, 0, 0.5);
 }
 
 .surface-solid {
   background: var(--ink-2);
   border: 1px solid var(--line);
   border-radius: var(--r-1);
+}
+
+.surface-rail {
+  background: var(--ink-1);
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+}
+
+.instrument-transition {
+  transition-property: color, background-color, border-color, opacity, transform;
+  transition-duration: 180ms;
+  transition-timing-function: var(--ease);
+}
+
+.waterline-draw {
+  stroke-dasharray: 1200;
+  stroke-dashoffset: 0;
+  animation: tidemark-draw 420ms var(--ease) 1;
+}
+
+@keyframes tidemark-draw {
+  from {
+    stroke-dashoffset: 1200;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
 }
 
 :focus-visible {
@@ -71,6 +105,12 @@ body {
 [data-reduce-transparency="true"] .glass-popover {
   background: var(--ink-2);
   backdrop-filter: none;
+}
+
+[data-window-focused="false"] .waterline-draw,
+[data-window-focused="false"] .instrument-transition {
+  animation-play-state: paused !important;
+  transition-duration: 0.01ms !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -86,10 +126,17 @@ body {
 @media (forced-colors: active) {
   .glass,
   .glass-popover,
-  .surface-solid {
+  .surface-solid,
+  .surface-rail {
     background: Canvas;
     color: CanvasText;
     border-color: ButtonText;
     backdrop-filter: none;
+  }
+
+  button,
+  [role="switch"],
+  [role="radio"] {
+    border: 1px solid ButtonText;
   }
 }

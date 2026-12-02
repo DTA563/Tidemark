@@ -33,8 +33,8 @@ const backdrops = [
 ];
 
 const glassLayers = [
-  { name: '--glass-1 (0.66)', rgb: [16, 26, 34], alpha: 0.66 },
-  { name: '--glass-2 (0.84)', rgb: [20, 32, 42], alpha: 0.84 },
+  { name: '--glass-1 (0.82)', rgb: [16, 26, 34], alpha: 0.82 },
+  { name: '--glass-2 (0.90)', rgb: [20, 32, 42], alpha: 0.90 },
 ];
 
 const foregrounds = [

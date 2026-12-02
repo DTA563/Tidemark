@@ -1,16 +1,38 @@
-import { describe, expect, it } from "vitest";
-import { pulseCopy } from "./App";
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createElement } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App, { pulseCopy } from "./App";
 import { formatBytes } from "./lib/format";
-import { getHistory, getPulse, ignoreApp, listAlerts, snoozeApp } from "./lib/ipc";
+import {
+  clearSnooze,
+  exportCsv,
+  getHistory,
+  getPulse,
+  getSettings,
+  getSystemHistory,
+  ignoreApp,
+  isPaused,
+  listAlerts,
+  listSnoozes,
+  resetMockIpcState,
+  setPaused,
+  setSettings,
+  snoozeApp,
+  wipeData,
+} from "./lib/ipc";
 
-describe("pulseCopy", () => {
+function setQuery(search: string) {
+  window.history.replaceState({}, "", search || "/");
+}
+
+describe("pulseCopy and formatBytes", () => {
   it("returns plain-language copy for learning and healthy states", () => {
     expect(pulseCopy("learning")).toBe("Learning your PC — check back in a few hours.");
     expect(pulseCopy("ok")).toBe("Plenty of room. Nothing is climbing.");
   });
-});
 
-describe("formatBytes", () => {
   it("formats MB and GB cleanly", () => {
     expect(formatBytes(0)).toBe("0 MB");
     expect(formatBytes(512 * 1024 * 1024)).toBe("512 MB");
@@ -18,16 +40,17 @@ describe("formatBytes", () => {
   });
 });
 
-describe("getPulse", () => {
-  it("returns mock pulse data outside Tauri runtime", async () => {
+describe("mock IPC parity", () => {
+  beforeEach(() => {
+    resetMockIpcState();
+    setQuery("");
+  });
+
+  it("returns mock pulse, history, and system history across ranges", async () => {
     const pulse = await getPulse(2);
     expect(pulse.top).toHaveLength(2);
     expect(pulse.system.physTotal).toBeGreaterThan(0);
-  });
-});
 
-describe("getHistory", () => {
-  it("returns mock history points for the requested appKey and range", async () => {
     const history = await getHistory("chrome.exe", "24h");
     expect(history.appKey).toBe("chrome.exe");
     expect(history.range).toBe("24h");
@@ -35,14 +58,169 @@ describe("getHistory", () => {
     expect(history.points[0].tsUnixS).toBeLessThan(
       history.points[history.points.length - 1].tsUnixS,
     );
+
+    const sys6h = await getSystemHistory("6h");
+    expect(sys6h.range).toBe("6h");
+    expect(sys6h.points.length).toBeGreaterThan(0);
+  });
+
+  it("supports mock alerts, snoozes, ignores, settings, pause, exportCsv, and wipeData", async () => {
+    expect(await listAlerts()).toEqual([]);
+
+    setQuery("?mockAlert=1");
+    const alerts = await listAlerts();
+    expect(alerts).toHaveLength(1);
+
+    await snoozeApp(alerts[0].appKey, 1440);
+    expect(await listAlerts()).toEqual([]);
+    const snoozesAfterSnooze = await listSnoozes();
+    expect(snoozesAfterSnooze).toHaveLength(1);
+    expect(snoozesAfterSnooze[0].mode).toBe("snoozed");
+
+    await clearSnooze(alerts[0].appKey);
+    expect(await listSnoozes()).toEqual([]);
+
+    await ignoreApp(alerts[0].appKey);
+    expect((await listSnoozes())[0]?.mode).toBe("ignored");
+
+    const initialSettings = await getSettings();
+    expect(initialSettings.onboardingCompleted).toBe(false);
+    await setSettings({ ...initialSettings, expertMode: true, retentionDays: 30 });
+    expect((await getSettings()).expertMode).toBe(true);
+
+    await setPaused(true);
+    expect(await isPaused()).toBe(true);
+    await setPaused(false);
+    expect(await isPaused()).toBe(false);
+
+    const csv = await exportCsv();
+    expect(csv).toContain("timestamp,scope,app_name");
+
+    await wipeData();
+    const afterWipe = await getPulse();
+    expect(afterWipe.sentence).toContain("Learning your PC");
   });
 });
 
-describe("alert IPC helpers", () => {
-  it("lists alerts and resolves snooze/ignore cleanly outside Tauri runtime", async () => {
-    const alerts = await listAlerts();
-    expect(alerts).toEqual([]);
-    await expect(snoozeApp("chrome.exe", 60)).resolves.toBeUndefined();
-    await expect(ignoreApp("chrome.exe")).resolves.toBeUndefined();
+describe("Deep-water instrument UI", () => {
+  beforeEach(() => {
+    resetMockIpcState();
+    setQuery("");
+    document.documentElement.removeAttribute("data-reduce-transparency");
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("renders onboarding modal on first run and persists completion on Get started", async () => {
+    render(createElement(App));
+
+    const dialog = await screen.findByRole("dialog", { name: /Welcome to Tidemark/i });
+    expect(dialog).toBeInTheDocument();
+    expect(
+      screen.getByText(/I watch what's using your memory and tell you when something looks wrong/i),
+    ).toBeInTheDocument();
+
+    const startSwitch = screen.getByRole("switch", { name: /Start with Windows/i });
+    expect(startSwitch).toHaveAttribute("aria-checked", "false");
+
+    fireEvent.click(screen.getByRole("button", { name: /Get started/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /Welcome to Tidemark/i })).not.toBeInTheDocument();
+    });
+
+    const saved = await getSettings();
+    expect(saved.onboardingCompleted).toBe(true);
+  });
+
+  it("switches Waterline ranges, toggles Show all and Expert mode, and displays calm limited access", async () => {
+    setQuery("?skipOnboarding=1");
+    render(createElement(App));
+
+    const chart = await screen.findByRole("img", { name: /System memory waterline over 1h/i });
+    expect(chart).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("radio", { name: "6h" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("img", { name: /System memory waterline over 6h/i }),
+      ).toBeInTheDocument();
+    });
+
+    expect(screen.getByText("Windows doesn't let us read this one.")).toBeInTheDocument();
+
+    expect(screen.queryByText("Teams.exe")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Show all/i }));
+    expect(screen.getByText("Teams.exe")).toBeInTheDocument();
+
+    expect(screen.queryByRole("columnheader", { name: "Commit" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Simple view/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("columnheader", { name: "Commit" })).toBeInTheDocument();
+    });
+  });
+
+  it("opens AppDetailView from an alert or app row, snoozes 24h, and returns via Esc", async () => {
+    setQuery("?mockAlert=1&skipOnboarding=1");
+    render(createElement(App));
+
+    await screen.findByText(/Needs a look/i);
+    fireEvent.click(screen.getAllByRole("button", { name: /Inspect/i })[0]);
+
+    await screen.findByRole("heading", { name: "Slack.exe" });
+    expect(screen.getByText(/What we saw/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Remind me later/i }));
+    await screen.findByText(/stay quiet about Slack\.exe for 24 h/i);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await screen.findByRole("img", { name: /System memory waterline/i });
+  });
+
+  it("renders Settings 4 sections, toggles Reduce transparency, and confirms Delete dialog", async () => {
+    setQuery("?skipOnboarding=1");
+    render(createElement(App));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+
+    expect(screen.getByRole("heading", { name: "General" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Alerts" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Data" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "About" })).toBeInTheDocument();
+    expect(screen.getByText("What we collect: nothing")).toBeInTheDocument();
+
+    const reduceToggle = screen.getByRole("switch", { name: /Reduce transparency/i });
+    fireEvent.click(reduceToggle);
+    await waitFor(() => {
+      expect(document.documentElement.getAttribute("data-reduce-transparency")).toBe("true");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Delete everything/i }));
+    expect(screen.getByRole("dialog", { name: /Delete all local data/i })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /Delete all local data/i })).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Delete everything/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Confirm delete/i }));
+    await screen.findByText(/All local memory history and alert preferences have been deleted/i);
+  });
+
+  it("opens and closes TrayFlyout preview with Esc", async () => {
+    setQuery("?skipOnboarding=1");
+    render(createElement(App));
+
+    fireEvent.click(await screen.findByRole("button", { name: /Tray preview/i }));
+    expect(screen.getByRole("dialog", { name: /Tray flyout preview/i })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /Tray flyout preview/i })).not.toBeInTheDocument();
+    });
   });
 });

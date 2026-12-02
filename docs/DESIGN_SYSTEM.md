@@ -8,8 +8,8 @@ A calm, dark instrument panel showing memory as a waterline through frosted glas
 
 ## Layering & Legibility Rules
 - **L0 Base:** Solid `--ink-0` (`#070B10`) with two faint radial glows.
-- **L1 Panels:** `--glass-1` (`rgba(16,26,34,0.66)`) + `18px` blur.
-- **L2 Popovers:** `--glass-2` (`rgba(20,32,42,0.84)`) + `28px` blur.
+- **L1 Panels:** `--glass-1` (`rgba(16,26,34,0.82)`) + `18px` blur.
+- **L2 Popovers:** `--glass-2` (`rgba(20,32,42,0.90)`) + `28px` blur.
 - **Data tables & scrolling lists:** Solid `--ink-2` (`#101A22`), zero blur.
 - **Hard rules:** Never put text on raw blur, max 3 blurred layers visible, ≥ 4.5:1 body / ≥ 3.0:1 UI contrast against worst-case white backdrop, honour "Reduce transparency", `prefers-reduced-motion`, and Windows `forced-colors`.
 - **Typography:** Locally bundled OFL fonts (`Bricolage Grotesque` + `JetBrains Mono` with `tabular-nums`). No CDN fonts.

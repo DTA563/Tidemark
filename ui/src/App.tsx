@@ -1,34 +1,72 @@
-import { useCallback, useEffect, useState } from "react";
-import type { Pulse } from "./bindings";
-import { formatBytes } from "./lib/format";
-import { getPulse, isTauriRuntime } from "./lib/ipc";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Home,
+  Layers,
+  PanelBottom,
+  Pause,
+  Play,
+  Settings as SettingsIcon,
+  SlidersHorizontal,
+} from "lucide-react";
+import type { AppGroup, AppSettings, LeakAlert, Pulse, SnoozedApp } from "./bindings";
+import { AdvicePanel } from "./components/AdvicePanel";
+import { AlertToast } from "./components/AlertToast";
+import { AppDetailView } from "./components/AppDetailView";
+import { AppRow } from "./components/AppRow";
+import { EmptyState } from "./components/EmptyState";
+import { OnboardingModal } from "./components/OnboardingModal";
+import { PulseSentence, pulseCopy } from "./components/PulseSentence";
+import { SettingsView } from "./components/SettingsView";
+import { TitleBar } from "./components/TitleBar";
+import { TrayFlyout } from "./components/TrayFlyout";
+import { Waterline } from "./components/Waterline";
+import {
+  clearSnooze,
+  getPulse,
+  getSettings,
+  ignoreApp,
+  isPaused,
+  listAlerts,
+  listSnoozes,
+  setPaused as setPausedIpc,
+  setSettings as setSettingsIpc,
+  snoozeApp,
+  subscribeAlert,
+  subscribePulse,
+  wipeData,
+} from "./lib/ipc";
 
-export type PulseState = "learning" | "ok" | "watch" | "attention";
+export { pulseCopy };
 
-export function pulseCopy(state: PulseState): string {
-  switch (state) {
-    case "learning":
-      return "Learning your PC — check back in a few hours.";
-    case "ok":
-      return "Plenty of room. Nothing is climbing.";
-    case "watch":
-      return "Keeping an eye on steady memory growth.";
-    case "attention":
-      return "One app is steadily climbing in the background.";
-  }
-}
+type ActiveView = "home" | "detail" | "settings";
 
 const POLL_INTERVAL_MS = 5000;
+const SNOOZE_24H_MINUTES = 24 * 60;
 
 export default function App() {
+  const [view, setView] = useState<ActiveView>("home");
+  const [selectedAppKey, setSelectedAppKey] = useState<string | null>(null);
   const [pulse, setPulse] = useState<Pulse | null>(null);
+  const [alerts, setAlerts] = useState<LeakAlert[]>([]);
+  const [dismissedToastId, setDismissedToastId] = useState<string | null>(null);
+  const [snoozes, setSnoozes] = useState<SnoozedApp[]>([]);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const [trayOpen, setTrayOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const loadPulse = useCallback(async () => {
+  const loadSnapshot = useCallback(async () => {
     try {
-      const next = await getPulse(50);
-      setPulse(next);
+      const [nextPulse, nextAlerts, nextPaused] = await Promise.all([
+        getPulse(50),
+        listAlerts(),
+        isPaused(),
+      ]);
+      setPulse(nextPulse);
+      setAlerts(nextAlerts);
+      setPaused(nextPaused);
       setError(null);
     } catch {
       setError("I couldn't read memory data just now. Trying again.");
@@ -37,198 +75,449 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => {
-    void loadPulse();
-    const timer = window.setInterval(() => {
-      void loadPulse();
-    }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [loadPulse]);
+  const loadSettingsAndSnoozes = useCallback(async () => {
+    try {
+      const [nextSettings, nextSnoozes] = await Promise.all([getSettings(), listSnoozes()]);
+      setSettings(nextSettings);
+      setSnoozes(nextSnoozes);
+    } catch {
+      // Keep defaults if settings fail to load transiently.
+    }
+  }, []);
 
-  const physUsed = pulse
-    ? Math.max(0, pulse.system.physTotal - pulse.system.physAvail)
-    : 0;
+  useEffect(() => {
+    void loadSnapshot();
+    void loadSettingsAndSnoozes();
+    const timer = window.setInterval(() => {
+      void loadSnapshot();
+    }, POLL_INTERVAL_MS);
+
+    let unsubPulse: (() => void) | undefined;
+    let unsubAlert: (() => void) | undefined;
+    let mounted = true;
+
+    void subscribePulse((nextPulse) => {
+      if (mounted) {
+        setPulse(nextPulse);
+        setError(null);
+        setLoading(false);
+      }
+    }).then((unsub) => {
+      if (mounted) unsubPulse = unsub;
+      else unsub();
+    });
+
+    void subscribeAlert((newAlert) => {
+      if (mounted) {
+        setAlerts((prev) => {
+          const withoutDup = prev.filter((item) => item.id !== newAlert.id);
+          return [newAlert, ...withoutDup];
+        });
+        setDismissedToastId(null);
+      }
+    }).then((unsub) => {
+      if (mounted) unsubAlert = unsub;
+      else unsub();
+    });
+
+    return () => {
+      mounted = false;
+      window.clearInterval(timer);
+      unsubPulse?.();
+      unsubAlert?.();
+    };
+  }, [loadSnapshot, loadSettingsAndSnoozes]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (settings?.reduceTransparency) {
+      root.setAttribute("data-reduce-transparency", "true");
+    } else {
+      root.removeAttribute("data-reduce-transparency");
+    }
+  }, [settings?.reduceTransparency]);
+
+  useEffect(() => {
+    const updateFocus = () => {
+      const focused = document.visibilityState !== "hidden" && document.hasFocus();
+      document.documentElement.setAttribute("data-window-focused", focused ? "true" : "false");
+    };
+    updateFocus();
+    window.addEventListener("focus", updateFocus);
+    window.addEventListener("blur", updateFocus);
+    document.addEventListener("visibilitychange", updateFocus);
+    return () => {
+      window.removeEventListener("focus", updateFocus);
+      window.removeEventListener("blur", updateFocus);
+      document.removeEventListener("visibilitychange", updateFocus);
+    };
+  }, []);
+
+  const updateSettings = useCallback(async (next: AppSettings) => {
+    setSettings(next);
+    await setSettingsIpc(next);
+  }, []);
+
+  const handleCompleteOnboarding = useCallback(
+    async (startWithWindows: boolean) => {
+      const base: AppSettings = settings ?? {
+        onboardingCompleted: false,
+        startWithWindows: false,
+        reduceTransparency: false,
+        expertMode: false,
+        sensitivity: "balanced",
+        retentionDays: 14,
+      };
+      await updateSettings({
+        ...base,
+        onboardingCompleted: true,
+        startWithWindows,
+      });
+    },
+    [settings, updateSettings],
+  );
+
+  const handleTogglePause = useCallback(async () => {
+    const next = !paused;
+    setPaused(next);
+    await setPausedIpc(next);
+    await loadSnapshot();
+  }, [paused, loadSnapshot]);
+
+  const handleInspectApp = useCallback((appKey: string) => {
+    setSelectedAppKey(appKey);
+    setView("detail");
+    setTrayOpen(false);
+  }, []);
+
+  const handleSelectRow = useCallback((app: AppGroup) => {
+    setSelectedAppKey(app.key);
+    setView("detail");
+  }, []);
+
+  const handleSnooze = useCallback(
+    async (appKey: string) => {
+      await snoozeApp(appKey, SNOOZE_24H_MINUTES);
+      const [nextAlerts, nextSnoozes, nextPulse] = await Promise.all([
+        listAlerts(),
+        listSnoozes(),
+        getPulse(50),
+      ]);
+      setAlerts(nextAlerts);
+      setSnoozes(nextSnoozes);
+      setPulse(nextPulse);
+    },
+    [],
+  );
+
+  const handleIgnore = useCallback(async (appKey: string) => {
+    await ignoreApp(appKey);
+    const [nextAlerts, nextSnoozes, nextPulse] = await Promise.all([
+      listAlerts(),
+      listSnoozes(),
+      getPulse(50),
+    ]);
+    setAlerts(nextAlerts);
+    setSnoozes(nextSnoozes);
+    setPulse(nextPulse);
+  }, []);
+
+  const handleClearSnooze = useCallback(async (appKey: string) => {
+    await clearSnooze(appKey);
+    const [nextAlerts, nextSnoozes, nextPulse] = await Promise.all([
+      listAlerts(),
+      listSnoozes(),
+      getPulse(50),
+    ]);
+    setAlerts(nextAlerts);
+    setSnoozes(nextSnoozes);
+    setPulse(nextPulse);
+  }, []);
+
+  const handleWipeData = useCallback(async () => {
+    await wipeData();
+    await loadSnapshot();
+    const nextSnoozes = await listSnoozes();
+    setSnoozes(nextSnoozes);
+  }, [loadSnapshot]);
+
+  const apps = pulse?.top ?? [];
+  const expertMode = settings?.expertMode ?? false;
+  const visibleApps = showAll ? apps : apps.slice(0, 5);
+
+  const selectedApp = useMemo(() => {
+    if (!selectedAppKey) return null;
+    return apps.find((item) => item.key === selectedAppKey) ?? null;
+  }, [apps, selectedAppKey]);
+
+  const selectedAlert = useMemo(() => {
+    if (!selectedAppKey) return undefined;
+    return alerts.find((item) => item.appKey === selectedAppKey);
+  }, [alerts, selectedAppKey]);
+
+  const activeToastAlert = useMemo(() => {
+    const first = alerts[0] ?? null;
+    if (!first || first.id === dismissedToastId || view === "detail") {
+      return null;
+    }
+    return first;
+  }, [alerts, dismissedToastId, view]);
+
+  const onboardingOpen = settings !== null && !settings.onboardingCompleted;
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-5xl flex-col gap-6 px-6 py-8">
-      <header className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <span
-            aria-hidden="true"
-            className="inline-block h-3 w-3 rounded-full"
-            style={{ backgroundColor: "var(--tide)" }}
-          />
-          <span className="text-sm font-medium tracking-wide" style={{ color: "var(--text-2)" }}>
-            Tidemark
-          </span>
-        </div>
+    <div className="flex min-h-screen flex-col">
+      <TitleBar paused={paused} />
 
-        <div className="flex items-center gap-3">
-          <span
-            className="surface-solid px-3 py-1.5 text-xs font-medium"
-            style={{ color: "var(--tide)" }}
-          >
-            {isTauriRuntime() ? "Local · Live Windows" : "Local · Preview"}
-          </span>
-          <button
-            type="button"
-            onClick={() => void loadPulse()}
-            className="surface-solid min-h-[34px] cursor-pointer px-3.5 py-1.5 text-xs font-medium transition-colors"
-            style={{ color: "var(--text-1)" }}
-          >
-            Refresh
-          </button>
-        </div>
-      </header>
+      <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 px-4 py-5 md:flex-row md:px-6">
+        {/* Narrow left instrument rail */}
+        <nav
+          aria-label="Primary navigation"
+          className="surface-rail flex shrink-0 flex-row flex-wrap items-center justify-between gap-2 p-3 md:w-52 md:flex-col md:items-stretch md:justify-start"
+        >
+          <div className="flex flex-row items-center gap-1.5 md:flex-col md:items-stretch">
+            <button
+              type="button"
+              onClick={() => setView("home")}
+              aria-current={view === "home" || view === "detail" ? "page" : undefined}
+              className="instrument-transition inline-flex min-h-[36px] cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium"
+              style={{
+                backgroundColor: view !== "settings" ? "var(--ink-2)" : "transparent",
+                color: view !== "settings" ? "var(--tide)" : "var(--text-2)",
+                border:
+                  view !== "settings"
+                    ? "1px solid var(--line-hi)"
+                    : "1px solid transparent",
+              }}
+            >
+              <Home className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Home</span>
+            </button>
 
-      <section className="glass p-6" aria-label="Memory status summary" aria-live="polite">
-        <h1 className="text-3xl font-semibold tracking-tight" style={{ color: "var(--text-1)" }}>
-          {pulse ? pulse.sentence : pulseCopy("learning")}
-        </h1>
-        <p className="mt-2 text-sm" style={{ color: "var(--text-2)" }}>
-          Reads process names and memory only. Never closes anything by itself. No account, no
-          internet.
-        </p>
-        {error ? (
-          <p
-            role="status"
-            className="mt-3 flex items-center gap-2 text-sm font-medium"
-            style={{ color: "var(--warn)" }}
-          >
-            <span aria-hidden="true">▲</span>
-            <span>{error}</span>
-          </p>
-        ) : null}
-      </section>
+            <button
+              type="button"
+              onClick={() => setView("settings")}
+              aria-current={view === "settings" ? "page" : undefined}
+              className="instrument-transition inline-flex min-h-[36px] cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium"
+              style={{
+                backgroundColor: view === "settings" ? "var(--ink-2)" : "transparent",
+                color: view === "settings" ? "var(--tide)" : "var(--text-2)",
+                border:
+                  view === "settings"
+                    ? "1px solid var(--line-hi)"
+                    : "1px solid transparent",
+              }}
+            >
+              <SettingsIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Settings</span>
+            </button>
 
-      <section className="surface-solid p-5" aria-label="System memory summary">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-sm font-medium" style={{ color: "var(--text-2)" }}>
-            System memory
-          </h2>
-          <span className="tabular-nums text-xs" style={{ color: "var(--text-3)" }}>
-            {pulse ? `Updated ${pulse.ts}` : "Sampling…"}
-          </span>
-        </div>
+            <button
+              type="button"
+              onClick={() => setTrayOpen((prev) => !prev)}
+              aria-expanded={trayOpen}
+              className="instrument-transition inline-flex min-h-[36px] cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium hover:bg-white/[0.04]"
+              style={{
+                color: trayOpen ? "var(--tide)" : "var(--text-2)",
+                border: trayOpen ? "1px solid var(--line-hi)" : "1px solid transparent",
+              }}
+            >
+              <PanelBottom className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Tray preview</span>
+            </button>
+          </div>
 
-        {loading && !pulse ? (
-          <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4" aria-hidden="true">
-            {[0, 1, 2, 3].map((slot) => (
-              <div
-                key={slot}
-                className="h-12 rounded-lg"
-                style={{ backgroundColor: "var(--ink-1)" }}
+          <div className="md:mt-auto md:border-t md:pt-3" style={{ borderColor: "var(--line)" }}>
+            <button
+              type="button"
+              onClick={() => void handleTogglePause()}
+              className="surface-solid instrument-transition inline-flex min-h-[36px] w-full cursor-pointer items-center justify-center gap-2 px-3 py-2 text-xs font-medium hover:border-[var(--line-hi)]"
+              style={{ color: paused ? "var(--warn)" : "var(--text-1)" }}
+            >
+              {paused ? (
+                <>
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Resume</span>
+                </>
+              ) : (
+                <>
+                  <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Pause monitoring</span>
+                </>
+              )}
+            </button>
+          </div>
+        </nav>
+
+        {/* Wide main instrument canvas + optional right advice rail */}
+        <div className="flex min-w-0 flex-1 flex-col gap-5 lg:flex-row">
+          <main className="flex min-w-0 flex-1 flex-col gap-5">
+          {view === "detail" && selectedApp ? (
+            <AppDetailView
+              app={selectedApp}
+              alert={selectedAlert}
+              onBack={() => setView("home")}
+              onSnooze={handleSnooze}
+              onIgnore={handleIgnore}
+            />
+          ) : view === "settings" ? (
+            <SettingsView
+              settings={
+                settings ?? {
+                  onboardingCompleted: true,
+                  startWithWindows: false,
+                  reduceTransparency: false,
+                  expertMode: false,
+                  sensitivity: "balanced",
+                  retentionDays: 14,
+                }
+              }
+              snoozes={snoozes}
+              onUpdateSettings={updateSettings}
+              onClearSnooze={handleClearSnooze}
+              onWipeData={handleWipeData}
+            />
+          ) : (
+            <>
+              <PulseSentence
+                pulse={pulse}
+                loading={loading}
+                paused={paused}
+                error={error}
+                onRefresh={() => void loadSnapshot()}
               />
-            ))}
-          </div>
-        ) : pulse ? (
-          <dl className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
-            <div>
-              <dt className="text-xs" style={{ color: "var(--text-3)" }}>
-                Physical in use
-              </dt>
-              <dd className="tabular-nums mt-1 text-base font-semibold" style={{ color: "var(--text-1)" }}>
-                {formatBytes(physUsed)} / {formatBytes(pulse.system.physTotal)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs" style={{ color: "var(--text-3)" }}>
-                Available
-              </dt>
-              <dd className="tabular-nums mt-1 text-base font-semibold" style={{ color: "var(--ok)" }}>
-                {formatBytes(pulse.system.physAvail)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs" style={{ color: "var(--text-3)" }}>
-                Commit / Limit
-              </dt>
-              <dd className="tabular-nums mt-1 text-base font-semibold" style={{ color: "var(--text-1)" }}>
-                {formatBytes(pulse.system.commitTotal)} / {formatBytes(pulse.system.commitLimit)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs" style={{ color: "var(--text-3)" }}>
-                High-water mark
-              </dt>
-              <dd className="tabular-nums mt-1 text-base font-semibold" style={{ color: "var(--tide)" }}>
-                {formatBytes(pulse.system.highWaterCommit)}
-              </dd>
-            </div>
-          </dl>
-        ) : null}
-      </section>
 
-      <section className="surface-solid p-5" aria-label="Grouped processes">
-        <div className="flex items-baseline justify-between gap-2">
-          <h2 className="text-sm font-medium" style={{ color: "var(--text-2)" }}>
-            Using the most right now
-          </h2>
-          <span className="tabular-nums text-xs" style={{ color: "var(--text-3)" }}>
-            {pulse ? `${pulse.top.length} apps` : "0 apps"}
-          </span>
+              <Waterline
+                highWaterCommit={pulse?.system.highWaterCommit ?? 0}
+                refreshToken={pulse?.ts}
+              />
+
+              <section className="surface-solid p-5" aria-label="Grouped processes">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-medium" style={{ color: "var(--text-2)" }}>
+                      Using the most right now
+                    </h2>
+                    <span className="tabular-nums text-xs" style={{ color: "var(--text-3)" }}>
+                      {apps.length} grouped app{apps.length === 1 ? "" : "s"}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-pressed={expertMode}
+                      onClick={() => {
+                        if (settings) {
+                          void updateSettings({ ...settings, expertMode: !expertMode });
+                        }
+                      }}
+                      className="surface-solid instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 px-3 py-1 text-xs font-medium hover:border-[var(--line-hi)]"
+                      style={{
+                        color: expertMode ? "var(--tide)" : "var(--text-2)",
+                        backgroundColor: expertMode ? "var(--ink-1)" : "var(--ink-2)",
+                      }}
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{expertMode ? "Expert view" : "Simple view"}</span>
+                    </button>
+
+                    {apps.length > 5 ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowAll((prev) => !prev)}
+                        className="surface-solid instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 px-3 py-1 text-xs font-medium hover:border-[var(--line-hi)]"
+                        style={{ color: "var(--text-1)" }}
+                      >
+                        <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{showAll ? "Show top 5" : `Show all (${apps.length})`}</span>
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                {!loading && apps.length === 0 ? (
+                  <div className="mt-4">
+                    <EmptyState
+                      icon={Layers}
+                      title="No readable apps in this sample"
+                      description="Tidemark will populate this list as soon as process metrics are available."
+                    />
+                  </div>
+                ) : null}
+
+                {apps.length > 0 ? (
+                  <div className="mt-4 overflow-x-auto">
+                    <table className="w-full border-collapse text-left text-sm">
+                      <thead>
+                        <tr
+                          className="border-b text-xs"
+                          style={{ borderColor: "var(--line)", color: "var(--text-3)" }}
+                        >
+                          <th className="py-2 pr-4 font-medium">App</th>
+                          <th className="py-2 pr-4 font-medium">Trend</th>
+                          {expertMode ? (
+                            <th className="py-2 pr-4 text-right font-medium">Procs</th>
+                          ) : null}
+                          <th className="py-2 pr-4 text-right font-medium">Memory</th>
+                          {expertMode ? (
+                            <th className="py-2 text-right font-medium">Commit</th>
+                          ) : null}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visibleApps.map((app) => (
+                          <AppRow
+                            key={app.key}
+                            app={app}
+                            expertMode={expertMode}
+                            onSelect={handleSelectRow}
+                          />
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : null}
+              </section>
+            </>
+          )}
+          </main>
+
+          {/* Optional right advice rail: rendered ONLY when an alert is active */}
+          {view === "home" && alerts.length > 0 ? (
+            <AdvicePanel
+              alerts={alerts}
+              apps={apps}
+              onInspect={handleInspectApp}
+              onSnooze={(key) => void handleSnooze(key)}
+              onIgnore={(key) => void handleIgnore(key)}
+            />
+          ) : null}
         </div>
+      </div>
 
-        {!loading && pulse && pulse.top.length === 0 ? (
-          <p className="mt-4 text-sm" style={{ color: "var(--text-3)" }}>
-            No readable apps found in this sample.
-          </p>
-        ) : null}
+      <AlertToast
+        alert={activeToastAlert}
+        apps={apps}
+        onInspect={handleInspectApp}
+        onSnooze={(key) => void handleSnooze(key)}
+        onIgnore={(key) => void handleIgnore(key)}
+        onDismiss={() => setDismissedToastId(activeToastAlert?.id ?? null)}
+      />
 
-        {pulse && pulse.top.length > 0 ? (
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full border-collapse text-left text-sm">
-              <thead>
-                <tr className="border-b" style={{ borderColor: "var(--line)", color: "var(--text-3)" }}>
-                  <th className="py-2 pr-4 font-medium">App</th>
-                  <th className="py-2 pr-4 text-right font-medium">Procs</th>
-                  <th className="py-2 pr-4 text-right font-medium">Memory</th>
-                  <th className="py-2 pr-4 text-right font-medium">Commit</th>
-                  <th className="py-2 font-medium">Notes</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pulse.top.map((app) => (
-                  <tr
-                    key={app.key}
-                    className="border-b last:border-b-0"
-                    style={{ borderColor: "var(--line)" }}
-                  >
-                    <td className="py-2.5 pr-4 font-medium" style={{ color: "var(--text-1)" }}>
-                      {app.name}
-                    </td>
-                    <td className="tabular-nums py-2.5 pr-4 text-right" style={{ color: "var(--text-2)" }}>
-                      {app.procCount}
-                    </td>
-                    <td className="tabular-nums py-2.5 pr-4 text-right" style={{ color: "var(--text-1)" }}>
-                      {formatBytes(app.privateWsBytes)}
-                    </td>
-                    <td className="tabular-nums py-2.5 pr-4 text-right" style={{ color: "var(--text-2)" }}>
-                      {formatBytes(app.commitBytes)}
-                    </td>
-                    <td className="py-2.5 text-xs" style={{ color: "var(--text-3)" }}>
-                      <span className="inline-flex flex-wrap items-center gap-2">
-                        {app.isForeground ? (
-                          <span style={{ color: "var(--tide)" }}>Active</span>
-                        ) : null}
-                        {app.protected ? <span>System</span> : null}
-                        {app.access === "limited" ? (
-                          <span title="Windows doesn't let us read this one.">
-                            🔒 Limited
-                          </span>
-                        ) : null}
-                        {!app.protected && app.access === "full" && !app.isForeground ? (
-                          <span>Watching</span>
-                        ) : null}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : null}
-      </section>
-    </main>
+      <TrayFlyout
+        open={trayOpen}
+        pulse={pulse}
+        paused={paused}
+        onClose={() => setTrayOpen(false)}
+        onOpenHome={() => {
+          setView("home");
+          setTrayOpen(false);
+        }}
+        onTogglePause={() => void handleTogglePause()}
+      />
+
+      <OnboardingModal open={onboardingOpen} onComplete={handleCompleteOnboarding} />
+    </div>
   );
 }
