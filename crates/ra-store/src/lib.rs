@@ -1,6 +1,16 @@
+use std::fs;
+use std::path::Path;
+
+use ra_core::{
+    format_unix_utc, GroupedAppSnapshot, HistoryPoint, SystemHistoryPoint, SystemMemory,
+};
+use rusqlite::{params, Connection, Transaction};
 use thiserror::Error;
 
 pub const SCHEMA_VERSION: u32 = 1;
+pub const DEFAULT_RETENTION_DAYS: u32 = 14;
+const ONE_MINUTE_TIER_SECS: i64 = 3_600;
+const FIVE_MINUTE_TIER_SECS: i64 = 86_400;
 
 pub const SCHEMA_SQL: &str = r#"
 PRAGMA journal_mode=WAL;
@@ -60,13 +70,504 @@ CREATE TABLE IF NOT EXISTS setting(
 pub enum StoreError {
     #[error("database initialization failed: {0}")]
     Init(String),
+    #[error("unsupported database schema version {found} (supported: {supported})")]
+    UnsupportedVersion { found: u32, supported: u32 },
     #[error("query failed: {0}")]
     Query(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotBatch {
+    pub ts_unix_s: i64,
+    pub system: SystemMemory,
+    pub apps: Vec<GroupedAppSnapshot>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RetentionReport {
+    pub samples_rolled_1m: usize,
+    pub samples_rolled_5m: usize,
+    pub samples_deleted: usize,
+    pub sys_samples_deleted: usize,
+}
+
+pub struct Store {
+    conn: Connection,
+}
+
+fn init_err(err: impl std::fmt::Display) -> StoreError {
+    StoreError::Init(err.to_string())
+}
+
+fn query_err(err: impl std::fmt::Display) -> StoreError {
+    StoreError::Query(err.to_string())
+}
+
+fn u64_to_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+fn i64_to_u64(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or(0)
+}
+
+fn i64_to_u32(value: i64) -> u32 {
+    u32::try_from(value).unwrap_or(0)
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self, StoreError> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(init_err)?;
+            }
+        }
+        let conn = Connection::open(path).map_err(init_err)?;
+        Self::from_connection(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self, StoreError> {
+        let conn = Connection::open_in_memory().map_err(init_err)?;
+        Self::from_connection(conn)
+    }
+
+    fn from_connection(conn: Connection) -> Result<Self, StoreError> {
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA foreign_keys=ON;
+             PRAGMA busy_timeout=5000;",
+        )
+        .map_err(init_err)?;
+
+        let version: u32 = conn
+            .query_row("PRAGMA user_version;", [], |row| row.get(0))
+            .map_err(init_err)?;
+
+        match version {
+            0 => {
+                conn.execute_batch(SCHEMA_SQL).map_err(init_err)?;
+            }
+            SCHEMA_VERSION => {}
+            found => {
+                return Err(StoreError::UnsupportedVersion {
+                    found,
+                    supported: SCHEMA_VERSION,
+                });
+            }
+        }
+
+        Ok(Self { conn })
+    }
+
+    pub fn journal_mode(&self) -> Result<String, StoreError> {
+        self.conn
+            .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
+            .map_err(query_err)
+    }
+
+    pub fn user_version(&self) -> Result<u32, StoreError> {
+        self.conn
+            .query_row("PRAGMA user_version;", [], |row| row.get(0))
+            .map_err(query_err)
+    }
+
+    pub fn record_batches(&mut self, batches: &[SnapshotBatch]) -> Result<(), StoreError> {
+        if batches.is_empty() {
+            return Ok(());
+        }
+
+        let tx = self.conn.transaction().map_err(query_err)?;
+        {
+            let mut upsert_app = tx
+                .prepare_cached(
+                    "INSERT INTO app(key, name, exe_path, publisher, first_seen)
+                     VALUES(?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(key) DO UPDATE SET
+                         name = excluded.name,
+                         exe_path = COALESCE(excluded.exe_path, app.exe_path),
+                         publisher = COALESCE(excluded.publisher, app.publisher)
+                     RETURNING id",
+                )
+                .map_err(query_err)?;
+
+            let mut insert_sample = tx
+                .prepare_cached(
+                    "INSERT OR REPLACE INTO sample(app_id, ts, procs, commit_b, ws_b)
+                     VALUES(?1, ?2, ?3, ?4, ?5)",
+                )
+                .map_err(query_err)?;
+
+            let mut insert_sys = tx
+                .prepare_cached(
+                    "INSERT OR REPLACE INTO sys_sample(ts, commit_total, commit_limit, phys_total, phys_avail)
+                     VALUES(?1, ?2, ?3, ?4, ?5)",
+                )
+                .map_err(query_err)?;
+
+            for batch in batches {
+                insert_sys
+                    .execute(params![
+                        batch.ts_unix_s,
+                        u64_to_i64(batch.system.commit_total),
+                        u64_to_i64(batch.system.commit_limit),
+                        u64_to_i64(batch.system.phys_total),
+                        u64_to_i64(batch.system.phys_avail),
+                    ])
+                    .map_err(query_err)?;
+
+                for item in &batch.apps {
+                    let app_id: i64 = upsert_app
+                        .query_row(
+                            params![
+                                item.group.key,
+                                item.group.name,
+                                item.exe_path,
+                                item.publisher,
+                                batch.ts_unix_s,
+                            ],
+                            |row| row.get(0),
+                        )
+                        .map_err(query_err)?;
+
+                    insert_sample
+                        .execute(params![
+                            app_id,
+                            batch.ts_unix_s,
+                            i64::from(item.group.proc_count),
+                            u64_to_i64(item.group.commit_bytes),
+                            u64_to_i64(item.group.private_ws_bytes),
+                        ])
+                        .map_err(query_err)?;
+                }
+            }
+        }
+        tx.commit().map_err(query_err)
+    }
+
+    pub fn get_app_history(
+        &self,
+        app_key: &str,
+        since_unix_s: i64,
+        until_unix_s: i64,
+    ) -> Result<Vec<HistoryPoint>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT s.ts, s.procs, s.commit_b, s.ws_b
+                 FROM sample s
+                 INNER JOIN app a ON a.id = s.app_id
+                 WHERE a.key = ?1 AND s.ts >= ?2 AND s.ts <= ?3
+                 ORDER BY s.ts ASC",
+            )
+            .map_err(query_err)?;
+
+        let rows = stmt
+            .query_map(params![app_key, since_unix_s, until_unix_s], |row| {
+                let ts_unix_s: i64 = row.get(0)?;
+                let procs: i64 = row.get(1)?;
+                let commit_b: i64 = row.get(2)?;
+                let ws_b: i64 = row.get(3)?;
+                Ok(HistoryPoint {
+                    ts: format_unix_utc(ts_unix_s),
+                    ts_unix_s,
+                    procs: i64_to_u32(procs),
+                    commit_bytes: i64_to_u64(commit_b),
+                    private_ws_bytes: i64_to_u64(ws_b),
+                })
+            })
+            .map_err(query_err)?;
+
+        let mut points = Vec::new();
+        for row in rows {
+            points.push(row.map_err(query_err)?);
+        }
+        Ok(points)
+    }
+
+    pub fn get_system_history(
+        &self,
+        since_unix_s: i64,
+        until_unix_s: i64,
+    ) -> Result<Vec<SystemHistoryPoint>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT ts, commit_total, commit_limit, phys_total, phys_avail
+                 FROM sys_sample
+                 WHERE ts >= ?1 AND ts <= ?2
+                 ORDER BY ts ASC",
+            )
+            .map_err(query_err)?;
+
+        let rows = stmt
+            .query_map(params![since_unix_s, until_unix_s], |row| {
+                let ts_unix_s: i64 = row.get(0)?;
+                let commit_total: i64 = row.get(1)?;
+                let commit_limit: i64 = row.get(2)?;
+                let phys_total: i64 = row.get(3)?;
+                let phys_avail: i64 = row.get(4)?;
+                Ok(SystemHistoryPoint {
+                    ts: format_unix_utc(ts_unix_s),
+                    ts_unix_s,
+                    commit_total: i64_to_u64(commit_total),
+                    commit_limit: i64_to_u64(commit_limit),
+                    phys_total: i64_to_u64(phys_total),
+                    phys_avail: i64_to_u64(phys_avail),
+                })
+            })
+            .map_err(query_err)?;
+
+        let mut points = Vec::new();
+        for row in rows {
+            points.push(row.map_err(query_err)?);
+        }
+        Ok(points)
+    }
+
+    pub fn latest_high_water_commit(&self, since_unix_s: i64) -> Result<u64, StoreError> {
+        let high: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(commit_total), 0) FROM sys_sample WHERE ts >= ?1",
+                params![since_unix_s],
+                |row| row.get(0),
+            )
+            .map_err(query_err)?;
+        Ok(i64_to_u64(high))
+    }
+
+    pub fn apply_retention(
+        &mut self,
+        now_unix_s: i64,
+        retention_days: u32,
+    ) -> Result<RetentionReport, StoreError> {
+        let days = i64::from(retention_days.max(1));
+        let cutoff = now_unix_s.saturating_sub(days.saturating_mul(FIVE_MINUTE_TIER_SECS));
+        let cutoff_5m = now_unix_s.saturating_sub(FIVE_MINUTE_TIER_SECS).max(cutoff);
+        let cutoff_1m = now_unix_s
+            .saturating_sub(ONE_MINUTE_TIER_SECS)
+            .max(cutoff_5m);
+
+        let tx = self.conn.transaction().map_err(query_err)?;
+
+        let samples_deleted = tx
+            .execute("DELETE FROM sample WHERE ts < ?1", params![cutoff])
+            .map_err(query_err)?;
+        let sys_samples_deleted = tx
+            .execute("DELETE FROM sys_sample WHERE ts < ?1", params![cutoff])
+            .map_err(query_err)?;
+
+        let samples_rolled_1m = rollup_sample_tier(&tx, cutoff_5m, cutoff_1m, 60)?;
+        rollup_sys_tier(&tx, cutoff_5m, cutoff_1m, 60)?;
+
+        let samples_rolled_5m = rollup_sample_tier(&tx, cutoff, cutoff_5m, 300)?;
+        rollup_sys_tier(&tx, cutoff, cutoff_5m, 300)?;
+
+        tx.commit().map_err(query_err)?;
+
+        Ok(RetentionReport {
+            samples_rolled_1m,
+            samples_rolled_5m,
+            samples_deleted,
+            sys_samples_deleted,
+        })
+    }
+
+    pub fn wipe_all(&mut self) -> Result<(), StoreError> {
+        let tx = self.conn.transaction().map_err(query_err)?;
+        tx.execute_batch(
+            "DELETE FROM sample;
+             DELETE FROM sys_sample;
+             DELETE FROM alert;
+             DELETE FROM snooze;
+             DELETE FROM app;
+             DELETE FROM setting;",
+        )
+        .map_err(query_err)?;
+        tx.commit().map_err(query_err)?;
+        self.conn.execute_batch("VACUUM;").map_err(query_err)?;
+        Ok(())
+    }
+}
+
+fn rollup_sample_tier(
+    tx: &Transaction<'_>,
+    start_inclusive: i64,
+    end_exclusive: i64,
+    bucket_secs: i64,
+) -> Result<usize, StoreError> {
+    if start_inclusive >= end_exclusive || bucket_secs <= 1 {
+        return Ok(0);
+    }
+
+    tx.execute_batch(
+        "DROP TABLE IF EXISTS temp._rollup_sample;
+         CREATE TEMP TABLE _rollup_sample(
+             app_id INTEGER NOT NULL,
+             ts INTEGER NOT NULL,
+             procs INTEGER NOT NULL,
+             commit_b INTEGER NOT NULL,
+             ws_b INTEGER NOT NULL
+         );",
+    )
+    .map_err(query_err)?;
+
+    tx.execute(
+        "INSERT INTO _rollup_sample(app_id, ts, procs, commit_b, ws_b)
+         SELECT app_id,
+                (ts / ?3) * ?3,
+                MAX(procs),
+                CAST(ROUND(AVG(commit_b)) AS INTEGER),
+                CAST(ROUND(AVG(ws_b)) AS INTEGER)
+         FROM sample
+         WHERE ts >= ?1 AND ts < ?2
+         GROUP BY app_id, (ts / ?3) * ?3",
+        params![start_inclusive, end_exclusive, bucket_secs],
+    )
+    .map_err(query_err)?;
+
+    let removed = tx
+        .execute(
+            "DELETE FROM sample WHERE ts >= ?1 AND ts < ?2",
+            params![start_inclusive, end_exclusive],
+        )
+        .map_err(query_err)?;
+
+    let inserted = tx
+        .execute(
+            "INSERT OR REPLACE INTO sample(app_id, ts, procs, commit_b, ws_b)
+             SELECT app_id, ts, procs, commit_b, ws_b FROM _rollup_sample",
+            [],
+        )
+        .map_err(query_err)?;
+
+    tx.execute_batch("DROP TABLE IF EXISTS temp._rollup_sample;")
+        .map_err(query_err)?;
+
+    Ok(removed.saturating_sub(inserted))
+}
+
+fn rollup_sys_tier(
+    tx: &Transaction<'_>,
+    start_inclusive: i64,
+    end_exclusive: i64,
+    bucket_secs: i64,
+) -> Result<(), StoreError> {
+    if start_inclusive >= end_exclusive || bucket_secs <= 1 {
+        return Ok(());
+    }
+
+    tx.execute_batch(
+        "DROP TABLE IF EXISTS temp._rollup_sys;
+         CREATE TEMP TABLE _rollup_sys(
+             ts INTEGER PRIMARY KEY,
+             commit_total INTEGER NOT NULL,
+             commit_limit INTEGER NOT NULL,
+             phys_total INTEGER NOT NULL,
+             phys_avail INTEGER NOT NULL
+         );",
+    )
+    .map_err(query_err)?;
+
+    tx.execute(
+        "INSERT INTO _rollup_sys(ts, commit_total, commit_limit, phys_total, phys_avail)
+         SELECT (ts / ?3) * ?3,
+                CAST(ROUND(AVG(commit_total)) AS INTEGER),
+                CAST(ROUND(AVG(commit_limit)) AS INTEGER),
+                CAST(ROUND(AVG(phys_total)) AS INTEGER),
+                CAST(ROUND(AVG(phys_avail)) AS INTEGER)
+         FROM sys_sample
+         WHERE ts >= ?1 AND ts < ?2
+         GROUP BY (ts / ?3) * ?3",
+        params![start_inclusive, end_exclusive, bucket_secs],
+    )
+    .map_err(query_err)?;
+
+    tx.execute(
+        "DELETE FROM sys_sample WHERE ts >= ?1 AND ts < ?2",
+        params![start_inclusive, end_exclusive],
+    )
+    .map_err(query_err)?;
+
+    tx.execute(
+        "INSERT OR REPLACE INTO sys_sample(ts, commit_total, commit_limit, phys_total, phys_avail)
+         SELECT ts, commit_total, commit_limit, phys_total, phys_avail FROM _rollup_sys",
+        [],
+    )
+    .map_err(query_err)?;
+
+    tx.execute_batch("DROP TABLE IF EXISTS temp._rollup_sys;")
+        .map_err(query_err)?;
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use ra_core::{AccessLevel, AppGroup, AppTrend};
+
     use super::*;
+
+    struct TempDb {
+        dir: PathBuf,
+        path: PathBuf,
+    }
+
+    impl TempDb {
+        fn new(name: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock should be after unix epoch")
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "tidemark_store_test_{name}_{}_{}",
+                std::process::id(),
+                nanos
+            ));
+            let path = dir.join("data.db");
+            Self { dir, path }
+        }
+    }
+
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn make_batch(ts_unix_s: i64, commit_bytes: u64, ws_bytes: u64, procs: u32) -> SnapshotBatch {
+        let app = GroupedAppSnapshot {
+            group: AppGroup {
+                key: r"c:\apps\demo.exe|demo inc.".to_string(),
+                name: "demo.exe".to_string(),
+                proc_count: procs,
+                commit_bytes,
+                private_ws_bytes: ws_bytes,
+                trend: AppTrend::Learning,
+                is_foreground: false,
+                protected: false,
+                access: AccessLevel::Full,
+            },
+            exe_path: Some(r"C:\Apps\demo.exe".to_string()),
+            publisher: Some("Demo Inc.".to_string()),
+        };
+
+        SnapshotBatch {
+            ts_unix_s,
+            system: SystemMemory {
+                phys_total: 16_000,
+                phys_avail: 8_000,
+                commit_total: commit_bytes.saturating_mul(2),
+                commit_limit: 32_000,
+                high_water_commit: commit_bytes.saturating_mul(2),
+            },
+            apps: vec![app],
+        }
+    }
 
     #[test]
     fn schema_contains_expected_tables_and_wal_pragma() {
@@ -85,5 +586,118 @@ mod tests {
                 "schema should contain table definition `{table}`"
             );
         }
+    }
+
+    #[test]
+    fn migrations_are_idempotent_and_set_wal_mode() {
+        let temp = TempDb::new("wal");
+        {
+            let store = Store::open(&temp.path).expect("first open should succeed");
+            assert_eq!(store.user_version().expect("user_version"), 1);
+            assert_eq!(
+                store
+                    .journal_mode()
+                    .expect("journal_mode")
+                    .to_ascii_lowercase(),
+                "wal"
+            );
+        }
+
+        let reopened = Store::open(&temp.path).expect("reopen should be idempotent");
+        assert_eq!(reopened.user_version().expect("user_version"), 1);
+    }
+
+    #[test]
+    fn records_batches_and_queries_app_and_system_history() {
+        let temp = TempDb::new("history");
+        let mut store = Store::open(&temp.path).expect("open store");
+        let key = r"c:\apps\demo.exe|demo inc.";
+
+        let batches = vec![
+            make_batch(1_760_000_000, 1_000, 800, 2),
+            make_batch(1_760_000_010, 1_500, 1_100, 3),
+        ];
+        store.record_batches(&batches).expect("record batches");
+
+        let history = store
+            .get_app_history(key, 1_760_000_000, 1_760_000_020)
+            .expect("query app history");
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].ts_unix_s, 1_760_000_000);
+        assert_eq!(history[0].commit_bytes, 1_000);
+        assert_eq!(history[1].procs, 3);
+        assert_eq!(history[1].private_ws_bytes, 1_100);
+
+        let sys_history = store
+            .get_system_history(1_760_000_000, 1_760_000_020)
+            .expect("query sys history");
+        assert_eq!(sys_history.len(), 2);
+        assert_eq!(sys_history[1].commit_total, 3_000);
+        assert_eq!(
+            store
+                .latest_high_water_commit(1_760_000_000)
+                .expect("high water"),
+            3_000
+        );
+    }
+
+    #[test]
+    fn retention_downsamples_tiers_and_prunes_expired_rows() {
+        let mut store = Store::open_in_memory().expect("in-memory store");
+        let key = r"c:\apps\demo.exe|demo inc.";
+        let now: i64 = 1_760_000_000;
+
+        let mut batches = Vec::new();
+        // Expired (> 14 days old)
+        batches.push(make_batch(now - 15 * 86_400, 100, 100, 1));
+        // 5-minute tier (2 days ago): two samples inside one 300s bucket
+        let t_5m_base = ((now - 2 * 86_400) / 300) * 300;
+        batches.push(make_batch(t_5m_base + 10, 1_000, 800, 1));
+        batches.push(make_batch(t_5m_base + 70, 2_000, 1_200, 4));
+        // 1-minute tier (2 hours ago): six samples inside one 60s bucket
+        let t_1m_base = ((now - 7_200) / 60) * 60;
+        for offset in [0, 10, 20, 30, 40, 50] {
+            batches.push(make_batch(t_1m_base + offset, 3_000, 2_000, 2));
+        }
+        // Raw 10s tier (last 1 hour): kept untouched
+        batches.push(make_batch(now - 20, 4_000, 3_000, 2));
+        batches.push(make_batch(now - 10, 4_500, 3_200, 2));
+
+        store.record_batches(&batches).expect("seed batches");
+
+        let report = store
+            .apply_retention(now, DEFAULT_RETENTION_DAYS)
+            .expect("apply retention");
+        assert_eq!(report.samples_deleted, 1);
+        assert_eq!(report.sys_samples_deleted, 1);
+        assert_eq!(report.samples_rolled_1m, 5);
+        assert_eq!(report.samples_rolled_5m, 1);
+
+        let all = store
+            .get_app_history(key, 0, now + 10)
+            .expect("query full retained history");
+        assert_eq!(all.len(), 4);
+        assert_eq!(all[0].ts_unix_s, t_5m_base);
+        assert_eq!(all[0].procs, 4);
+        assert_eq!(all[0].commit_bytes, 1_500);
+        assert_eq!(all[1].ts_unix_s, t_1m_base);
+        assert_eq!(all[2].ts_unix_s, now - 20);
+        assert_eq!(all[3].ts_unix_s, now - 10);
+    }
+
+    #[test]
+    fn wipe_all_clears_tables_and_vacuums() {
+        let temp = TempDb::new("wipe");
+        let mut store = Store::open(&temp.path).expect("open store");
+        store
+            .record_batches(&[make_batch(1_760_000_000, 1_000, 800, 1)])
+            .expect("record batch");
+
+        store.wipe_all().expect("wipe all");
+        let history = store
+            .get_app_history(r"c:\apps\demo.exe|demo inc.", 0, i64::MAX)
+            .expect("query after wipe");
+        assert!(history.is_empty());
+        assert_eq!(store.latest_high_water_commit(0).expect("high water"), 0);
     }
 }
