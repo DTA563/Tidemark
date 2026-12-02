@@ -14,6 +14,7 @@
       {
         "label": "main",
         "title": "Tidemark",
+        "visible": false,
         "width": 1080,
         "height": 700,
         "minWidth": 920,
@@ -32,11 +33,26 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
+    "publisher": "David Abe",
+    "copyright": "Copyright (c) 2026 David Abe",
+    "shortDescription": "Calm, local-only Windows memory and leak advisor",
+    "longDescription": "Tidemark watches Windows memory over time from the system tray and tells you in plain language when an app is steadily leaking memory. Local-only, zero telemetry, never closes apps automatically.",
+    "category": "Utility",
+    "license": "MIT OR Apache-2.0",
+    "homepage": "https://github.com/DTA563/Tidemark",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false,
+        "compression": "lzma",
+        "installerIcon": "icons/icon.ico"
+      }
+    }
   }
 }

@@ -2,11 +2,17 @@
 
 mod engine;
 
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{resolve_db_path, Engine, EventSink, DEFAULT_TOP_LIMIT, MAX_TOP_LIMIT};
-use ra_core::{AppHistory, AppSettings, HistoryRange, LeakAlert, Pulse, SnoozedApp, SystemHistory};
+use ra_core::{
+    format_unix_utc, AppHistory, AppSettings, HistoryRange, LeakAlert, Pulse, SnoozedApp,
+    SystemHistory,
+};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
@@ -15,6 +21,8 @@ const MAX_APP_KEY_LEN: usize = 512;
 const MAX_SNOOZE_MINUTES: u32 = 43_200;
 const MIN_RETENTION_DAYS: u32 = 1;
 const MAX_RETENTION_DAYS: u32 = 90;
+const CRASH_LOG_RETENTION_SECS: i64 = 7 * 86_400;
+const MAX_CRASH_MESSAGE_LEN: usize = 512;
 
 struct DeferredTauriEventSink {
     app: Mutex<Option<AppHandle>>,
@@ -66,6 +74,261 @@ fn show_main_window(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+}
+
+fn has_minimized_flag<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter()
+        .skip(1)
+        .any(|arg| arg.as_ref() == "--minimized")
+}
+
+fn sync_autostart(enabled: bool) {
+    match std::env::current_exe() {
+        Ok(exe_path) => {
+            if let Err(err) = ra_platform::set_autostart(enabled, &exe_path) {
+                eprintln!("Tidemark warning: failed to sync Windows autostart setting: {err}");
+            }
+        }
+        Err(err) => {
+            eprintln!(
+                "Tidemark warning: failed to resolve current executable for autostart: {err}"
+            );
+        }
+    }
+}
+
+fn current_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+fn resolve_crash_log_path() -> PathBuf {
+    let dir = resolve_db_path()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
+    dir.join("crash.log")
+}
+
+fn parse_utc_timestamp_prefix(line: &str) -> Option<i64> {
+    let rest = line.strip_prefix('[')?;
+    let (stamp, _) = rest.split_once(']')?;
+    let bytes = stamp.as_bytes();
+    if bytes.len() != 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || bytes[19] != b'Z'
+    {
+        return None;
+    }
+
+    let year: i64 = stamp[0..4].parse().ok()?;
+    let month: i64 = stamp[5..7].parse().ok()?;
+    let day: i64 = stamp[8..10].parse().ok()?;
+    let hour: i64 = stamp[11..13].parse().ok()?;
+    let minute: i64 = stamp[14..16].parse().ok()?;
+    let second: i64 = stamp[17..19].parse().ok()?;
+
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..24).contains(&hour)
+        || !(0..60).contains(&minute)
+        || !(0..60).contains(&second)
+    {
+        return None;
+    }
+
+    // Howard Hinnant's civil-to-days algorithm matching `ra_core::format_unix_utc`.
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m_adj = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * m_adj + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+fn sanitize_panic_location(file: &str) -> String {
+    let cleaned: String = file.chars().filter(|ch| !ch.is_control()).collect();
+    for marker in ["crates\\", "crates/", "src\\", "src/"] {
+        if let Some(idx) = cleaned.find(marker) {
+            return cleaned[idx..].replace('\\', "/");
+        }
+    }
+    Path::new(&cleaned)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+fn scrub_user_home_paths(input: &str) -> String {
+    let mut output = String::with_capacity(input.len());
+    let mut rest = input;
+    let lower = input.to_ascii_lowercase();
+    let mut offset = 0usize;
+
+    while !rest.is_empty() {
+        let lower_slice = &lower[offset..];
+        let mut matched: Option<(usize, &str)> = None;
+        for prefix in ["users\\", "users/", "home/"] {
+            if let Some(pos) = lower_slice.find(prefix) {
+                let candidate = (pos, prefix);
+                matched = match matched {
+                    Some(prev) if prev.0 <= candidate.0 => Some(prev),
+                    _ => Some(candidate),
+                };
+            }
+        }
+
+        let Some((pos, prefix)) = matched else {
+            output.push_str(rest);
+            break;
+        };
+
+        let prefix_end = pos + prefix.len();
+        output.push_str(&rest[..prefix_end]);
+        let after_prefix = &rest[prefix_end..];
+        let sep_idx = after_prefix.find(['\\', '/', ' ', '"', '\'']);
+        match sep_idx {
+            Some(idx) => {
+                if idx > 0 {
+                    output.push_str("<redacted>");
+                }
+                rest = &after_prefix[idx..];
+                offset += prefix_end + idx;
+            }
+            None => {
+                if !after_prefix.is_empty() {
+                    output.push_str("<redacted>");
+                }
+                break;
+            }
+        }
+    }
+
+    output
+}
+
+fn sanitize_panic_message(raw: &str) -> String {
+    let scrubbed = scrub_user_home_paths(raw);
+    let mut collapsed = String::with_capacity(scrubbed.len().min(MAX_CRASH_MESSAGE_LEN));
+    let mut last_was_space = false;
+
+    for ch in scrubbed.chars() {
+        let normalized = if ch.is_control() || ch.is_whitespace() {
+            ' '
+        } else {
+            ch
+        };
+        if normalized == ' ' {
+            if !last_was_space && !collapsed.is_empty() {
+                collapsed.push(' ');
+            }
+            last_was_space = true;
+        } else {
+            collapsed.push(normalized);
+            last_was_space = false;
+        }
+        if collapsed.chars().count() >= MAX_CRASH_MESSAGE_LEN {
+            break;
+        }
+    }
+
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() {
+        "panic occurred (no message)".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn format_crash_log_entry(
+    ts_unix_s: i64,
+    location: Option<(&str, u32, u32)>,
+    raw_message: &str,
+) -> String {
+    let ts = format_unix_utc(ts_unix_s);
+    let loc_part = match location {
+        Some((file, line, col)) => format!("{}:{line}:{col}", sanitize_panic_location(file)),
+        None => "unknown:0:0".to_string(),
+    };
+    let msg = sanitize_panic_message(raw_message);
+    format!("[{ts}] PANIC at {loc_part}: {msg}")
+}
+
+fn prune_crash_log_content(content: &str, now_unix_s: i64) -> String {
+    let mut kept = Vec::new();
+    for line in content.lines() {
+        if let Some(ts) = parse_utc_timestamp_prefix(line) {
+            if now_unix_s.saturating_sub(ts) <= CRASH_LOG_RETENTION_SECS {
+                kept.push(line);
+            }
+        }
+    }
+    if kept.is_empty() {
+        String::new()
+    } else {
+        let mut joined = kept.join("\n");
+        joined.push('\n');
+        joined
+    }
+}
+
+fn prune_crash_log_file(path: &Path, now_unix_s: i64) {
+    if !path.exists() {
+        return;
+    }
+    let Ok(content) = fs::read_to_string(path) else {
+        return;
+    };
+    let pruned = prune_crash_log_content(&content, now_unix_s);
+    if pruned.is_empty() {
+        let _ = fs::remove_file(path);
+    } else if pruned != content {
+        let _ = fs::write(path, pruned);
+    }
+}
+
+fn append_crash_log_entry(path: &Path, entry: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{entry}");
+    }
+}
+
+fn install_crash_log_hook(log_path: PathBuf) {
+    prune_crash_log_file(&log_path, current_unix_secs());
+    std::panic::set_hook(Box::new(move |info| {
+        let raw_message = if let Some(msg) = info.payload().downcast_ref::<&str>() {
+            *msg
+        } else if let Some(msg) = info.payload().downcast_ref::<String>() {
+            msg.as_str()
+        } else {
+            "non-string panic payload"
+        };
+        let location = info
+            .location()
+            .map(|loc| (loc.file(), loc.line(), loc.column()));
+        let entry = format_crash_log_entry(current_unix_secs(), location, raw_message);
+        append_crash_log_entry(&log_path, &entry);
+        eprintln!("{entry}");
+    }));
 }
 
 fn validate_limit(limit: Option<usize>) -> Result<usize, String> {
@@ -168,7 +431,10 @@ fn get_settings(state: tauri::State<'_, Engine>) -> Result<AppSettings, String> 
 #[tauri::command]
 fn set_settings(state: tauri::State<'_, Engine>, settings: AppSettings) -> Result<(), String> {
     validate_settings(&settings)?;
-    state.set_settings(settings)
+    let start_with_windows = settings.start_with_windows;
+    state.set_settings(settings)?;
+    sync_autostart(start_with_windows);
+    Ok(())
 }
 
 #[tauri::command]
@@ -197,6 +463,9 @@ fn is_paused(state: tauri::State<'_, Engine>) -> Result<bool, String> {
 }
 
 fn main() {
+    install_crash_log_hook(resolve_crash_log_path());
+    let start_minimized = has_minimized_flag(std::env::args());
+
     let db_path = resolve_db_path();
     let event_sink = Arc::new(DeferredTauriEventSink::new());
     let engine = match Engine::start_with_sink(&db_path, event_sink.clone()) {
@@ -265,6 +534,10 @@ fn main() {
                     }
                 })
                 .build(app)?;
+
+            if !start_minimized {
+                show_main_window(app.handle());
+            }
 
             Ok(())
         })
@@ -627,5 +900,87 @@ mod tests {
             AppSettings::default()
         );
         assert!(engine.list_alerts().expect("alerts cleared").is_empty());
+    }
+
+    #[test]
+    fn detects_minimized_cli_flag() {
+        assert!(has_minimized_flag(["Tidemark.exe", "--minimized"]));
+        assert!(has_minimized_flag([
+            "Tidemark.exe",
+            "--other",
+            "--minimized"
+        ]));
+        assert!(!has_minimized_flag(["Tidemark.exe"]));
+        assert!(!has_minimized_flag(["--minimized"]));
+        assert!(!has_minimized_flag(["Tidemark.exe", "--minimized=true"]));
+    }
+
+    #[test]
+    fn round_trips_utc_timestamp_parsing_with_format_unix_utc() {
+        for ts in [
+            0_i64,
+            86_400,
+            1_709_208_000, // 2024-02-29 leap day
+            1_760_000_000,
+            1_796_224_127,
+        ] {
+            let line = format!("[{}] PANIC at unknown:0:0: test", format_unix_utc(ts));
+            assert_eq!(parse_utc_timestamp_prefix(&line), Some(ts));
+        }
+        assert_eq!(parse_utc_timestamp_prefix("not-a-timestamp"), None);
+        assert_eq!(
+            parse_utc_timestamp_prefix("[2026-13-01T00:00:00Z] bad month"),
+            None
+        );
+    }
+
+    #[test]
+    fn sanitizes_crash_log_entries_and_scrubs_user_paths() {
+        let entry = format_crash_log_entry(
+            1_760_000_000,
+            Some((
+                r"C:\Users\david\Projects\Tidemark\crates\ra-app\src\main.rs",
+                42,
+                7,
+            )),
+            "failed reading C:\\Users\\david\\AppData\\Local\\Tidemark\\data.db\nwith details",
+        );
+        assert!(
+            entry.starts_with("[2025-10-09T08:53:20Z] PANIC at crates/ra-app/src/main.rs:42:7: ")
+        );
+        assert!(!entry.contains("david"));
+        assert!(!entry.contains('\n'));
+        assert!(entry.contains(r"Users\<redacted>\AppData"));
+    }
+
+    #[test]
+    fn prunes_crash_log_entries_older_than_seven_days() {
+        let temp = TempDbDir::new("crash_log");
+        let log_path = temp.dir.join("crash.log");
+        let now = 1_760_000_000_i64;
+        let old_ts = now - CRASH_LOG_RETENTION_SECS - 1;
+        let fresh_ts = now - CRASH_LOG_RETENTION_SECS;
+
+        let initial = format!(
+            "[{}] PANIC at crates/ra-app/src/main.rs:10:1: stale entry\n\
+             unparseable stray line\n\
+             [{}] PANIC at crates/ra-app/src/main.rs:20:2: fresh entry\n",
+            format_unix_utc(old_ts),
+            format_unix_utc(fresh_ts)
+        );
+        fs::create_dir_all(&temp.dir).expect("create temp dir");
+        fs::write(&log_path, &initial).expect("write initial crash log");
+
+        prune_crash_log_file(&log_path, now);
+        let after = fs::read_to_string(&log_path).expect("crash log should remain");
+        assert!(!after.contains("stale entry"));
+        assert!(!after.contains("unparseable"));
+        assert!(after.contains("fresh entry"));
+
+        prune_crash_log_file(&log_path, now + 10);
+        assert!(
+            !log_path.exists(),
+            "empty pruned crash.log should be removed"
+        );
     }
 }
