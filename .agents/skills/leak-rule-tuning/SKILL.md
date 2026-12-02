@@ -29,3 +29,8 @@ Evaluate over window `W` (default `2 h`) using Theil–Sen robust slope on `comm
 2. Replay all recorded CSV traces in `fixtures/traces/` (Chrome tabs, leaking Electron app, VS Code, game, idle desktop, sleep/resume) plus synthetic leaks from `tools/leaky`.
 3. Report a **before vs after** false-positive / false-negative (precision & recall) table per rule and trace.
 4. Do not lower precision on baseline (non-leaking) traces.
+
+## Adversarial Verification Pass (M3 Gate)
+1. Once the detector passes baseline traces and `tools/leaky`, run a lightweight single `research` / review subagent (rather than a full swarm) for an adversarial verification pass.
+2. Have it design tricky false-positive and edge-case traces to try to break the rules: browser tab bursts, GC sawtooths, post-sleep/resume working-set trims, IDE indexing spikes, short-lived foreground editing bursts, and slow leaks hovering near the growth floor.
+3. Add any uncovered failure cases to `fixtures/traces/` so they become permanent regression gates.
