@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Pulse } from "../bindings";
+import type { AppHistory, HistoryRange, Pulse } from "../bindings";
 
 declare global {
   interface Window {
@@ -70,4 +70,43 @@ export async function getPulse(limit = 50): Promise<Pulse> {
     return createMockPulse(limit);
   }
   return invoke<Pulse>("get_pulse", { limit });
+}
+
+const RANGE_SECONDS: Record<HistoryRange, number> = {
+  "1h": 3600,
+  "24h": 86400,
+  "7d": 604800,
+  "14d": 1209600,
+};
+
+export function createMockHistory(appKey: string, range: HistoryRange = "1h"): AppHistory {
+  const nowS = Math.floor(Date.now() / 1000);
+  const spanS = RANGE_SECONDS[range];
+  const count = 12;
+  const stepS = Math.max(10, Math.floor(spanS / count));
+  const mb = 1024 * 1024;
+
+  const points = Array.from({ length: count }, (_, idx) => {
+    const tsUnixS = nowS - (count - 1 - idx) * stepS;
+    return {
+      ts: new Date(tsUnixS * 1000).toISOString(),
+      tsUnixS,
+      procs: 4,
+      commitBytes: (500 + idx * 12) * mb,
+      privateWsBytes: (420 + idx * 8) * mb,
+    };
+  });
+
+  return {
+    appKey,
+    range,
+    points,
+  };
+}
+
+export async function getHistory(appKey: string, range: HistoryRange = "1h"): Promise<AppHistory> {
+  if (import.meta.env.VITE_MOCK_IPC === "1" || !isTauriRuntime()) {
+    return createMockHistory(appKey, range);
+  }
+  return invoke<AppHistory>("get_history", { appKey, range });
 }

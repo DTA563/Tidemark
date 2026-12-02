@@ -183,6 +183,7 @@ export default function App() {
                   <th className="py-2 pr-4 font-medium">App</th>
                   <th className="py-2 pr-4 text-right font-medium">Procs</th>
                   <th className="py-2 pr-4 text-right font-medium">Memory</th>
+                  <th className="py-2 pr-4 text-right font-medium">Commit</th>
                   <th className="py-2 font-medium">Notes</th>
                 </tr>
               </thead>
@@ -200,17 +201,25 @@ export default function App() {
                       {app.procCount}
                     </td>
                     <td className="tabular-nums py-2.5 pr-4 text-right" style={{ color: "var(--text-1)" }}>
+                      {formatBytes(app.privateWsBytes)}
+                    </td>
+                    <td className="tabular-nums py-2.5 pr-4 text-right" style={{ color: "var(--text-2)" }}>
                       {formatBytes(app.commitBytes)}
                     </td>
                     <td className="py-2.5 text-xs" style={{ color: "var(--text-3)" }}>
                       <span className="inline-flex flex-wrap items-center gap-2">
+                        {app.isForeground ? (
+                          <span style={{ color: "var(--tide)" }}>Active</span>
+                        ) : null}
                         {app.protected ? <span>System</span> : null}
                         {app.access === "limited" ? (
                           <span title="Windows doesn't let us read this one.">
                             🔒 Limited
                           </span>
                         ) : null}
-                        {!app.protected && app.access === "full" ? <span>Watching</span> : null}
+                        {!app.protected && app.access === "full" && !app.isForeground ? (
+                          <span>Watching</span>
+                        ) : null}
                       </span>
                     </td>
                   </tr>

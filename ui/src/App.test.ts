@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { pulseCopy } from "./App";
 import { formatBytes } from "./lib/format";
-import { getPulse } from "./lib/ipc";
+import { getHistory, getPulse } from "./lib/ipc";
 
 describe("pulseCopy", () => {
   it("returns plain-language copy for learning and healthy states", () => {
@@ -23,5 +23,17 @@ describe("getPulse", () => {
     const pulse = await getPulse(2);
     expect(pulse.top).toHaveLength(2);
     expect(pulse.system.physTotal).toBeGreaterThan(0);
+  });
+});
+
+describe("getHistory", () => {
+  it("returns mock history points for the requested appKey and range", async () => {
+    const history = await getHistory("chrome.exe", "24h");
+    expect(history.appKey).toBe("chrome.exe");
+    expect(history.range).toBe("24h");
+    expect(history.points.length).toBeGreaterThan(0);
+    expect(history.points[0].tsUnixS).toBeLessThan(
+      history.points[history.points.length - 1].tsUnixS,
+    );
   });
 });
