@@ -20,20 +20,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Rust format check
-        run: cargo fmt --check
-
-      - name: Rust clippy check
-        run: cargo clippy --all-targets -- -D warnings
-
-      - name: Rust workspace tests
-        run: cargo test --workspace
-
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: ui/package-lock.json
+
+      - name: Generate TypeScript IPC bindings
+        run: cargo test -p ra-core
 
       - name: Install UI dependencies
         run: npm --prefix ui ci --ignore-scripts
@@ -46,3 +40,12 @@ jobs:
 
       - name: UI build
         run: npm --prefix ui run build
+
+      - name: Rust format check
+        run: cargo fmt --check
+
+      - name: Rust clippy check
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Rust workspace tests
+        run: cargo test --workspace
