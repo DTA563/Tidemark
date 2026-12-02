@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AppHistory, HistoryRange, Pulse } from "../bindings";
+import type { AppHistory, HistoryRange, LeakAlert, Pulse } from "../bindings";
 
 declare global {
   interface Window {
@@ -109,4 +109,25 @@ export async function getHistory(appKey: string, range: HistoryRange = "1h"): Pr
     return createMockHistory(appKey, range);
   }
   return invoke<AppHistory>("get_history", { appKey, range });
+}
+
+export async function listAlerts(): Promise<LeakAlert[]> {
+  if (import.meta.env.VITE_MOCK_IPC === "1" || !isTauriRuntime()) {
+    return [];
+  }
+  return invoke<LeakAlert[]>("list_alerts");
+}
+
+export async function snoozeApp(appKey: string, minutes: number): Promise<void> {
+  if (import.meta.env.VITE_MOCK_IPC === "1" || !isTauriRuntime()) {
+    return;
+  }
+  return invoke<void>("snooze", { appKey, minutes });
+}
+
+export async function ignoreApp(appKey: string): Promise<void> {
+  if (import.meta.env.VITE_MOCK_IPC === "1" || !isTauriRuntime()) {
+    return;
+  }
+  return invoke<void>("ignore", { appKey });
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { pulseCopy } from "./App";
 import { formatBytes } from "./lib/format";
-import { getHistory, getPulse } from "./lib/ipc";
+import { getHistory, getPulse, ignoreApp, listAlerts, snoozeApp } from "./lib/ipc";
 
 describe("pulseCopy", () => {
   it("returns plain-language copy for learning and healthy states", () => {
@@ -35,5 +35,14 @@ describe("getHistory", () => {
     expect(history.points[0].tsUnixS).toBeLessThan(
       history.points[history.points.length - 1].tsUnixS,
     );
+  });
+});
+
+describe("alert IPC helpers", () => {
+  it("lists alerts and resolves snooze/ignore cleanly outside Tauri runtime", async () => {
+    const alerts = await listAlerts();
+    expect(alerts).toEqual([]);
+    await expect(snoozeApp("chrome.exe", 60)).resolves.toBeUndefined();
+    await expect(ignoreApp("chrome.exe")).resolves.toBeUndefined();
   });
 });
