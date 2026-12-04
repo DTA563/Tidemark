@@ -14,10 +14,10 @@ InstallerSwitches:
   Silent: /S
   SilentWithProgress: /S
 UpgradeBehavior: install
-ReleaseDate: 2026-12-02
+ReleaseDate: 2026-12-04
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/DTA563/Tidemark/releases/download/v0.1.0/Tidemark_0.1.0_x64-setup.exe
-    InstallerSha256: <REPLACE_WITH_SHA256>
+    InstallerSha256: 4FE8B33A6E5D455BADB8C06976883531A74D52949046D504EF48CA6FBD0072FE
 ManifestType: installer
 ManifestVersion: 1.6.0
