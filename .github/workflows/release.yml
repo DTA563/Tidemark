@@ -96,8 +96,12 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo cyclonedx --manifest-path crates/ra-app/Cargo.toml --format json --override-filename tidemark-sbom
-          Copy-Item "crates/ra-app/tidemark-sbom.json" -Destination "artifacts/tidemark-sbom.json"
+          cargo cyclonedx --describe crate --manifest-path crates/ra-app/Cargo.toml --format json --override-filename tidemark-sbom
+          $sbom = Get-ChildItem -Path . -Recurse -Filter "tidemark-sbom*.json" | Where-Object { $_.FullName -notmatch "[\\/]artifacts[\\/]" } | Select-Object -First 1
+          if (-not $sbom) {
+            throw "Expected CycloneDX SBOM file matching tidemark-sbom*.json"
+          }
+          Copy-Item $sbom.FullName -Destination "artifacts/tidemark-sbom.json"
 
       - name: Generate SHA256SUMS.txt
         shell: pwsh

@@ -59,6 +59,11 @@ jobs:
       - name: Rust workspace tests
         run: cargo test --workspace
 
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
       - name: Cargo deny audit
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
