@@ -96,7 +96,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo cyclonedx --describe crate --manifest-path crates/ra-app/Cargo.toml --format json --override-filename tidemark-sbom
+          cargo cyclonedx --manifest-path crates/ra-app/Cargo.toml --format json --override-filename tidemark-sbom
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sbom = Get-ChildItem -Path . -Recurse -Filter "tidemark-sbom*.json" | Where-Object { $_.FullName -notmatch "[\\/]artifacts[\\/]" } | Select-Object -First 1
           if (-not $sbom) {
             throw "Expected CycloneDX SBOM file matching tidemark-sbom*.json"
