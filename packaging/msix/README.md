@@ -7,25 +7,25 @@ This directory contains the reference `AppxManifest.xml` for packaging Tidemark 
 1. Register an individual developer account starting from the dedicated Microsoft Store portal: **[`https://storedeveloper.microsoft.com`](https://storedeveloper.microsoft.com)** -> **Get started for free** -> **Individual developer (free)**.
    - Microsoft's updated individual developer registration flow is free and uses government ID + selfie verification via your mobile phone. *(Avoid starting from legacy Partner Center links, which can still show the older $19 payment wall.)*
    - **Action required before submission:** Confirm that **Nigeria** is supported for your individual developer verification (government-issued Nigerian photo ID such as NIN/National ID, International Passport, or Driver's License + live selfie) and region during onboarding.
-2. Reserve the app name **Tidemark** in Partner Center and note your assigned:
-   - `Package/Identity/Name` (e.g., `DTA563.Tidemark` or the Partner Center generated identity)
-   - `Package/Identity/Publisher` (`CN=...` GUID string)
-   - `PublisherDisplayName` (`David Abe`)
+2. Reserved app name **Tidemark Memory Advisor** (`Store ID: 9PLLDZL4ZLJ3`, [`apps.microsoft.com/detail/9PLLDZL4ZLJ3`](https://apps.microsoft.com/detail/9PLLDZL4ZLJ3)) configured in `AppxManifest.xml`:
+   - `Package/Identity/Name`: `DavidAbe.TidemarkMemoryAdvisor`
+   - `Package/Identity/Publisher`: `CN=917FB16D-54FA-4A11-BB07-5CD018A95B77`
+   - `PublisherDisplayName`: `David Abe`
 
 ## 2. Manifest & Asset Preparation
 
-1. Replace `CN=REPLACE_WITH_PARTNER_CENTER_PUBLISHER_ID` in `AppxManifest.xml` with your Partner Center `Publisher` subject string and align `Version` (`<major>.<minor>.<patch>.0`).
+1. `AppxManifest.xml` holds the assigned Partner Center `Name` and `Publisher`; keep `Version` aligned (`<major>.<minor>.<patch>.0`) on each release.
 2. Keep capabilities strictly minimal:
    - Only `<rescap:Capability Name="runFullTrust" />` (standard user, no admin elevation, no `internetClient` capability).
    - Verify `Executable="ra-app.exe"` matches the binary placed at the MSIX package root.
-3. Generate Store visual assets under `Assets\` (`StoreLogo.png`, `Square44x44Logo.png`, `Square150x150Logo.png`, `Wide310x150Logo.png`) from `crates/ra-app/icons/`.
+3. Store visual assets under `Assets\` (`StoreLogo.png`, `Square44x44Logo.png`, `Square150x150Logo.png`, `Wide310x150Logo.png`) are generated via `node scripts/render-brand-icons.mjs`.
 
 ## 3. Building & Local Verification
 
 1. Build the release frontend and Rust binary (`npm --prefix ui run build` and `cargo build --release -p ra-app` — plain release build, never UPX).
-2. Stage `target/release/ra-app.exe`, `AppxManifest.xml`, and `Assets\` into an MSIX layout folder and pack with the Windows SDK:
+2. Pack `target/msix/TidemarkMemoryAdvisor_<version>_x64.msix` using the helper script:
    ```powershell
-   makeappx pack /d .\msix-layout /p .\Tidemark_0.1.0.0_x64.msix
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-msix.ps1
    ```
 3. For local VM testing only, sign with a temporary dev certificate; for Store submission, upload the unsigned `.msix` / `.msixupload` directly to Partner Center so Microsoft signs it.
 4. Test fresh install, upgrade, tray launch, `--minimized` behavior, and clean uninstall on clean Windows 10 (22H2) and Windows 11 VMs.

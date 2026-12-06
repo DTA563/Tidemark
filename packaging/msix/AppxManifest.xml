@@ -6,13 +6,13 @@
   IgnorableNamespaces="uap rescap">
 
   <Identity
-    Name="DTA563.Tidemark"
-    Publisher="CN=REPLACE_WITH_PARTNER_CENTER_PUBLISHER_ID"
+    Name="DavidAbe.TidemarkMemoryAdvisor"
+    Publisher="CN=917FB16D-54FA-4A11-BB07-5CD018A95B77"
     Version="0.1.0.0"
     ProcessorArchitecture="x64" />
 
   <Properties>
-    <DisplayName>Tidemark</DisplayName>
+    <DisplayName>Tidemark Memory Advisor</DisplayName>
     <PublisherDisplayName>David Abe</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -34,7 +34,7 @@
       Executable="ra-app.exe"
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="Tidemark"
+        DisplayName="Tidemark Memory Advisor"
         Description="Calm, local-only Windows memory and leak advisor."
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
