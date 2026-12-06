@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <radialGradient id="tm-bg" cx="50%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#0F1D27" />
+      <stop offset="100%" stop-color="#070B10" />
+    </radialGradient>
+    <linearGradient id="tm-wave" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3DD6C6" stop-opacity="0.46" />
+      <stop offset="100%" stop-color="#115958" stop-opacity="0.94" />
+    </linearGradient>
+    <clipPath id="tm-clip">
+      <circle cx="256" cy="256" r="208" />
+    </clipPath>
+  </defs>
+
+  <circle cx="256" cy="256" r="228" fill="url(#tm-bg)" stroke="#2AA89E" stroke-width="14" />
+
+  <!-- Cardinal instrument ticks -->
+  <line x1="256" y1="40" x2="256" y2="64" stroke="#3DD6C6" stroke-width="10" stroke-linecap="round" />
+  <line x1="48" y1="256" x2="72" y2="256" stroke="#2AA89E" stroke-width="9" stroke-linecap="round" opacity="0.65" />
+  <line x1="440" y1="256" x2="464" y2="256" stroke="#2AA89E" stroke-width="9" stroke-linecap="round" opacity="0.65" />
+
+  <g clip-path="url(#tm-clip)">
+    <!-- Vertical gauge axis -->
+    <line x1="256" y1="88" x2="256" y2="432" stroke="#A9BEC7" stroke-width="7" stroke-dasharray="14 14" stroke-linecap="round" opacity="0.42" />
+
+    <!-- Back tide swell -->
+    <path d="M 32 304 C 128 256, 208 336, 312 280 C 384 240, 432 272, 488 288 L 488 488 L 32 488 Z"
+      fill="#1E8F86" fill-opacity="0.45" />
+
+    <!-- Front tide wave -->
+    <path d="M 32 336 C 120 296, 216 376, 328 312 C 392 280, 440 304, 488 320 L 488 488 L 32 488 Z"
+      fill="url(#tm-wave)" />
+    <path d="M 32 336 C 120 296, 216 376, 328 312 C 392 280, 440 304, 488 320"
+      fill="none" stroke="#3DD6C6" stroke-width="18" stroke-linecap="round" />
+
+    <!-- Dashed amber high-water datum + center diamond marker -->
+    <line x1="112" y1="172" x2="400" y2="172" stroke="#F2B14C" stroke-width="11" stroke-dasharray="22 18" stroke-linecap="round" opacity="0.88" />
+    <polygon points="256,132 296,172 256,212 216,172" fill="#F2B14C" />
+  </g>
+</svg>

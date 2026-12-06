@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <clipPath id="tmm-clip">
+      <circle cx="256" cy="256" r="204" />
+    </clipPath>
+  </defs>
+  <circle cx="256" cy="256" r="228" stroke="currentColor" stroke-width="24" />
+  <g clip-path="url(#tmm-clip)">
+    <polygon points="256,126 302,172 256,218 210,172" fill="currentColor" />
+    <path d="M 32 332 C 120 292, 216 372, 328 308 C 392 276, 440 300, 488 316"
+      fill="none" stroke="currentColor" stroke-width="26" stroke-linecap="round" />
+  </g>
+</svg>

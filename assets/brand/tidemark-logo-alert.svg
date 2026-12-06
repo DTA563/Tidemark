@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <radialGradient id="tma-bg" cx="50%" cy="34%" r="65%">
+      <stop offset="0%" stop-color="#221D0E" />
+      <stop offset="100%" stop-color="#070B10" />
+    </radialGradient>
+    <radialGradient id="tma-glow" cx="50%" cy="34%" r="48%">
+      <stop offset="0%" stop-color="#FFE066" stop-opacity="0.42" />
+      <stop offset="100%" stop-color="#F2B14C" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="tma-bezel" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFE066" />
+      <stop offset="100%" stop-color="#F2B14C" />
+    </linearGradient>
+    <linearGradient id="tma-wave" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3DD6C6" stop-opacity="0.52" />
+      <stop offset="100%" stop-color="#115958" stop-opacity="0.95" />
+    </linearGradient>
+    <clipPath id="tma-clip">
+      <circle cx="256" cy="256" r="208" />
+    </clipPath>
+  </defs>
+
+  <circle cx="256" cy="256" r="228" fill="url(#tma-bg)" stroke="url(#tma-bezel)" stroke-width="16" />
+
+  <!-- Illuminated cardinal bezel ticks -->
+  <line x1="256" y1="40" x2="256" y2="66" stroke="#FFE066" stroke-width="11" stroke-linecap="round" />
+  <line x1="48" y1="256" x2="72" y2="256" stroke="#F2B14C" stroke-width="9" stroke-linecap="round" opacity="0.85" />
+  <line x1="440" y1="256" x2="464" y2="256" stroke="#F2B14C" stroke-width="9" stroke-linecap="round" opacity="0.85" />
+
+  <g clip-path="url(#tma-clip)">
+    <circle cx="256" cy="180" r="190" fill="url(#tma-glow)" />
+
+    <line x1="256" y1="88" x2="256" y2="432" stroke="#F2B14C" stroke-width="7" stroke-dasharray="14 14" stroke-linecap="round" opacity="0.45" />
+
+    <!-- Rising tide closer to high-water mark -->
+    <path d="M 32 276 C 128 228, 208 308, 312 252 C 384 212, 432 244, 488 260 L 488 488 L 32 488 Z"
+      fill="#1E8F86" fill-opacity="0.45" />
+    <path d="M 32 300 C 120 260, 216 340, 328 276 C 392 244, 440 268, 488 284 L 488 488 L 32 488 Z"
+      fill="url(#tma-wave)" />
+    <path d="M 32 300 C 120 260, 216 340, 328 276 C 392 244, 440 268, 488 284"
+      fill="none" stroke="#5CE6D8" stroke-width="18" stroke-linecap="round" />
+
+    <!-- Lit yellow datum + glowing beacon diamond -->
+    <line x1="108" y1="172" x2="404" y2="172" stroke="#FFE066" stroke-width="12" stroke-dasharray="22 16" stroke-linecap="round" />
+    <circle cx="256" cy="172" r="56" fill="#FFE066" fill-opacity="0.28" />
+    <polygon points="256,126 302,172 256,218 210,172" fill="#FFE066" />
+    <polygon points="256,144 284,172 256,200 228,172" fill="#FFF7CC" />
+  </g>
+</svg>
