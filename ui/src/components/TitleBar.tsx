@@ -5,9 +5,10 @@ import { BrandMark } from "./BrandMark";
 
 interface TitleBarProps {
   paused: boolean;
+  flagged?: boolean;
 }
 
-export function TitleBar({ paused }: TitleBarProps) {
+export function TitleBar({ paused, flagged = false }: TitleBarProps) {
   const inTauri = isTauriRuntime();
 
   const handleMinimize = async () => {
@@ -44,7 +45,7 @@ export function TitleBar({ paused }: TitleBarProps) {
       style={{ borderColor: "var(--line)", backgroundColor: "var(--ink-1)" }}
     >
       <div data-tauri-drag-region className="flex items-center gap-2.5">
-        <BrandMark className="h-5 w-5" />
+        <BrandMark className="h-6 w-6" flagged={flagged} />
         <span
           data-tauri-drag-region
           className="text-sm font-semibold tracking-tight"

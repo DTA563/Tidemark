@@ -1,40 +1,96 @@
+import { useId } from "react";
+
 interface BrandMarkProps {
   className?: string;
+  flagged?: boolean;
 }
 
-export function BrandMark({ className = "h-5 w-5" }: BrandMarkProps) {
+export function BrandMark({ className = "h-5 w-5", flagged = false }: BrandMarkProps) {
+  const uid = useId().replace(/:/g, "");
+  const clipId = `tidemark-porthole-${uid}`;
+  const glowId = `tidemark-glow-${uid}`;
+
   return (
     <svg
-      viewBox="0 0 24 24"
+      viewBox="0 0 32 32"
       fill="none"
       aria-hidden="true"
+      data-flagged={flagged ? "true" : "false"}
       className={className}
     >
-      <rect
-        x="2.5"
-        y="3.5"
-        width="19"
-        height="17"
-        rx="5"
-        stroke="var(--line-hi)"
-        strokeWidth="1.5"
+      <defs>
+        <clipPath id={clipId}>
+          <circle cx="16" cy="16" r="12" />
+        </clipPath>
+        <radialGradient id={glowId} cx="50%" cy="35%" r="55%">
+          <stop offset="0%" stopColor="#FFE066" stopOpacity={flagged ? "0.52" : "0"} />
+          <stop offset="100%" stopColor="#F2B14C" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+
+      <circle
+        cx="16"
+        cy="16"
+        r="13.4"
+        fill={flagged ? "#181306" : "#070B10"}
+        stroke={flagged ? "#FFE066" : "#2AA89E"}
+        strokeWidth={flagged ? "2.4" : "2.1"}
       />
-      <line
-        x1="5"
-        y1="8.5"
-        x2="19"
-        y2="8.5"
-        stroke="var(--warn)"
-        strokeWidth="1.4"
-        strokeDasharray="2.5 2.5"
-        strokeLinecap="round"
-      />
-      <path
-        d="M4.5 14.5C7.2 12.2 9.4 12.2 12 14.5C14.6 16.8 16.8 16.8 19.5 14.5"
-        stroke="var(--tide)"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
+
+      <g clipPath={`url(#${clipId})`}>
+        {flagged ? <circle cx="16" cy="12" r="11" fill={`url(#${glowId})`} /> : null}
+        <line
+          x1="16"
+          y1="5"
+          x2="16"
+          y2="27"
+          stroke={flagged ? "#F2B14C" : "var(--text-3)"}
+          strokeWidth="1.2"
+          strokeDasharray="2 2"
+          opacity="0.45"
+        />
+        <line
+          x1="6.5"
+          y1="10.8"
+          x2="25.5"
+          y2="10.8"
+          stroke={flagged ? "#FFE066" : "var(--warn)"}
+          strokeWidth="1.4"
+          strokeDasharray="2.5 2"
+          strokeLinecap="round"
+          opacity={flagged ? "1" : "0.85"}
+        />
+        <polygon
+          points={
+            flagged
+              ? "16,5.4 21.4,10.8 16,16.2 10.6,10.8"
+              : "16,6.6 20.2,10.8 16,15 11.8,10.8"
+          }
+          fill={flagged ? "#FFE066" : "var(--warn)"}
+        />
+        {flagged ? (
+          <polygon points="16,8.2 18.6,10.8 16,13.4 13.4,10.8" fill="#FFF7CC" />
+        ) : null}
+        <path
+          d={
+            flagged
+              ? "M4.5 20C8.8 17.4 12.8 22 18.2 19C21.8 17 24.4 18.2 27.5 19.6V29H4.5Z"
+              : "M4.5 21.4C8.8 18.8 12.8 23.4 18.2 20.4C21.8 18.4 24.4 19.6 27.5 21V29H4.5Z"
+          }
+          fill={flagged ? "#3DD6C6" : "#1E8F86"}
+          fillOpacity="0.34"
+        />
+        <path
+          d={
+            flagged
+              ? "M4.5 20C8.8 17.4 12.8 22 18.2 19C21.8 17 24.4 18.2 27.5 19.6"
+              : "M4.5 21.4C8.8 18.8 12.8 23.4 18.2 20.4C21.8 18.4 24.4 19.6 27.5 21"
+          }
+          stroke={flagged ? "#62E8D9" : "var(--tide)"}
+          strokeWidth="2.4"
+          strokeLinecap="round"
+        />
+      </g>
     </svg>
   );
 }

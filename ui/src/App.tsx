@@ -264,10 +264,11 @@ export default function App() {
   }, [alerts, dismissedToastId, view]);
 
   const onboardingOpen = settings !== null && !settings.onboardingCompleted;
+  const hasLeakAlert = pulse?.level === "attention" || alerts.length > 0;
 
   return (
     <div className="flex min-h-screen flex-col">
-      <TitleBar paused={paused} />
+      <TitleBar paused={paused} flagged={hasLeakAlert} />
 
       <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 px-4 py-5 md:flex-row md:px-6">
         {/* Narrow left instrument rail */}
