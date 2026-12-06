@@ -47,6 +47,8 @@ Download the latest release from [GitHub Releases](https://github.com/DTA563/Tid
 
 Always verify `SHA256SUMS.txt` before running a downloaded binary (see [`SECURITY.md`](SECURITY.md), including the [`Code Signing Policy`](SECURITY.md#code-signing-policy), and [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) for Windows SmartScreen guidance on early releases).
 
+Official signed Windows releases use free code signing provided by [SignPath.io](https://signpath.io), with a certificate by [SignPath Foundation](https://signpath.org) (pending enrollment; see our [`Code Signing Policy`](SECURITY.md#code-signing-policy)).
+
 ### Microsoft Store & `winget` (Planned for Signed v1.0)
 
 - **Microsoft Store (MSIX)** and **`winget` (`DTA563.Tidemark`)** distribution will launch once code signing and Store registration are finalized for signed `v1.0` (see [`docs/RELEASING.md`](docs/RELEASING.md)).
