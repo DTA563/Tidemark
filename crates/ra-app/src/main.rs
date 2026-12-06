@@ -5,13 +5,14 @@ mod engine;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{resolve_db_path, Engine, EventSink, DEFAULT_TOP_LIMIT, MAX_TOP_LIMIT};
 use ra_core::{
-    format_unix_utc, AppHistory, AppSettings, HistoryRange, LeakAlert, Pulse, SnoozedApp,
-    SystemHistory,
+    format_unix_utc, AppHistory, AppSettings, HistoryRange, LeakAlert, Pulse, PulseLevel,
+    SnoozedApp, SystemHistory,
 };
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -23,6 +24,45 @@ const MIN_RETENTION_DAYS: u32 = 1;
 const MAX_RETENTION_DAYS: u32 = 90;
 const CRASH_LOG_RETENTION_SECS: i64 = 7 * 86_400;
 const MAX_CRASH_MESSAGE_LEN: usize = 512;
+const TRAY_ID: &str = "tidemark-tray";
+const TRAY_ICON_HEALTHY_PNG: &[u8] = include_bytes!("../icons/tray-healthy.png");
+const TRAY_ICON_ALERT_PNG: &[u8] = include_bytes!("../icons/tray-alert.png");
+
+fn tray_tooltip_for_alert(has_leak_alert: bool) -> &'static str {
+    if has_leak_alert {
+        "Tidemark — Memory leak detected"
+    } else {
+        "Tidemark"
+    }
+}
+
+fn set_tray_alert_visual(app: &AppHandle, has_leak_alert: bool) {
+    if let Some(tray_state) = app.try_state::<TrayState>() {
+        let previous = tray_state.alert_lit.swap(has_leak_alert, Ordering::AcqRel);
+        if previous == has_leak_alert {
+            return;
+        }
+    }
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let icon_bytes = if has_leak_alert {
+            TRAY_ICON_ALERT_PNG
+        } else {
+            TRAY_ICON_HEALTHY_PNG
+        };
+        if let Ok(icon) = tauri::image::Image::from_bytes(icon_bytes) {
+            let _ = tray.set_icon(Some(icon));
+        }
+        let _ = tray.set_tooltip(Some(tray_tooltip_for_alert(has_leak_alert)));
+    }
+}
+
+fn sync_tray_alert_from_engine(app: &AppHandle, engine: &Engine) {
+    let has_alerts = engine
+        .list_alerts()
+        .map(|alerts| !alerts.is_empty())
+        .unwrap_or(false);
+    set_tray_alert_visual(app, has_alerts);
+}
 
 struct DeferredTauriEventSink {
     app: Mutex<Option<AppHandle>>,
@@ -41,11 +81,16 @@ impl DeferredTauriEventSink {
         }
     }
 
-    fn emit_if_main_visible<S: serde::Serialize + Clone>(&self, event: &str, payload: &S) {
-        let handle = self.app.lock().ok().and_then(|guard| guard.clone());
-        let Some(app) = handle else {
-            return;
-        };
+    fn handle(&self) -> Option<AppHandle> {
+        self.app.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    fn emit_if_main_visible<S: serde::Serialize + Clone>(
+        &self,
+        app: &AppHandle,
+        event: &str,
+        payload: &S,
+    ) {
         if let Some(window) = app.get_webview_window("main") {
             if window.is_visible().ok() == Some(true) {
                 let _ = window.emit(event, payload);
@@ -56,16 +101,25 @@ impl DeferredTauriEventSink {
 
 impl EventSink for DeferredTauriEventSink {
     fn emit_pulse(&self, pulse: &Pulse) {
-        self.emit_if_main_visible("pulse", pulse);
+        let Some(app) = self.handle() else {
+            return;
+        };
+        set_tray_alert_visual(&app, pulse.level == PulseLevel::Attention);
+        self.emit_if_main_visible(&app, "pulse", pulse);
     }
 
     fn emit_alert(&self, alert: &LeakAlert) {
-        self.emit_if_main_visible("alert", alert);
+        let Some(app) = self.handle() else {
+            return;
+        };
+        set_tray_alert_visual(&app, true);
+        self.emit_if_main_visible(&app, "alert", alert);
     }
 }
 
 struct TrayState {
     pause_item: MenuItem<tauri::Wry>,
+    alert_lit: AtomicBool,
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -400,16 +454,25 @@ fn list_alerts(state: tauri::State<'_, Engine>) -> Result<Vec<LeakAlert>, String
 }
 
 #[tauri::command]
-fn snooze(state: tauri::State<'_, Engine>, app_key: String, minutes: u32) -> Result<(), String> {
+fn snooze(
+    app: AppHandle,
+    state: tauri::State<'_, Engine>,
+    app_key: String,
+    minutes: u32,
+) -> Result<(), String> {
     let validated_key = validate_app_key(&app_key)?;
     let validated_minutes = validate_snooze_minutes(minutes)?;
-    state.snooze(&validated_key, validated_minutes)
+    state.snooze(&validated_key, validated_minutes)?;
+    sync_tray_alert_from_engine(&app, state.inner());
+    Ok(())
 }
 
 #[tauri::command]
-fn ignore(state: tauri::State<'_, Engine>, app_key: String) -> Result<(), String> {
+fn ignore(app: AppHandle, state: tauri::State<'_, Engine>, app_key: String) -> Result<(), String> {
     let validated_key = validate_app_key(&app_key)?;
-    state.ignore(&validated_key)
+    state.ignore(&validated_key)?;
+    sync_tray_alert_from_engine(&app, state.inner());
+    Ok(())
 }
 
 #[tauri::command]
@@ -443,8 +506,10 @@ fn export_csv(state: tauri::State<'_, Engine>) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn wipe_data(state: tauri::State<'_, Engine>) -> Result<(), String> {
-    state.wipe_data()
+fn wipe_data(app: AppHandle, state: tauri::State<'_, Engine>) -> Result<(), String> {
+    state.wipe_data()?;
+    sync_tray_alert_from_engine(&app, state.inner());
+    Ok(())
 }
 
 #[tauri::command]
@@ -490,17 +555,16 @@ fn main() {
 
             app.manage(TrayState {
                 pause_item: pause_item.clone(),
+                alert_lit: AtomicBool::new(false),
             });
 
-            let mut tray_builder = TrayIconBuilder::new()
-                .tooltip("Tidemark")
+            let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
+                .tooltip(tray_tooltip_for_alert(false))
                 .menu(&menu)
                 .show_menu_on_left_click(false);
-            if let Some(icon) = app.default_window_icon().cloned() {
+            if let Ok(icon) = tauri::image::Image::from_bytes(TRAY_ICON_HEALTHY_PNG) {
                 tray_builder = tray_builder.icon(icon);
-            } else if let Ok(icon) =
-                tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))
-            {
+            } else if let Some(icon) = app.default_window_icon().cloned() {
                 tray_builder = tray_builder.icon(icon);
             }
 
@@ -534,6 +598,8 @@ fn main() {
                     }
                 })
                 .build(app)?;
+
+            sync_tray_alert_from_engine(app.handle(), app.state::<Engine>().inner());
 
             if !start_minimized {
                 show_main_window(app.handle());
@@ -582,8 +648,8 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use ra_core::{
-        AccessLevel, AppTrend, PlatformError, ProcessSample, ProcessSource, PulseLevel,
-        SystemMemory, SystemSnapshot,
+        AccessLevel, AppTrend, PlatformError, ProcessSample, ProcessSource, SystemMemory,
+        SystemSnapshot,
     };
 
     use super::*;
@@ -981,6 +1047,32 @@ mod tests {
         assert!(
             !log_path.exists(),
             "empty pruned crash.log should be removed"
+        );
+    }
+
+    #[test]
+    fn embedded_tray_icons_decode_as_32x32_rgba() {
+        let healthy = tauri::image::Image::from_bytes(TRAY_ICON_HEALTHY_PNG)
+            .expect("healthy tray icon PNG should decode");
+        let alert = tauri::image::Image::from_bytes(TRAY_ICON_ALERT_PNG)
+            .expect("alert tray icon PNG should decode");
+        assert_eq!(healthy.width(), 32);
+        assert_eq!(healthy.height(), 32);
+        assert_eq!(alert.width(), 32);
+        assert_eq!(alert.height(), 32);
+        assert_ne!(
+            healthy.rgba(),
+            alert.rgba(),
+            "yellow leak tray icon must differ visually from calm healthy icon"
+        );
+    }
+
+    #[test]
+    fn tray_tooltip_reflects_leak_alert_state() {
+        assert_eq!(tray_tooltip_for_alert(false), "Tidemark");
+        assert_eq!(
+            tray_tooltip_for_alert(true),
+            "Tidemark — Memory leak detected"
         );
     }
 }
