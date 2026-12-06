@@ -38,3 +38,34 @@ Before running an installer or portable archive downloaded from [GitHub Releases
    ```
 
 3. **Inspect the CycloneDX SBOM** (`tidemark-sbom.json`) and GitHub build provenance attestation attached to the release.
+
+---
+
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+### Status
+- **Pending SignPath Foundation enrollment:** `v0.1.0` was published unsigned as an early preview. Authenticode signing will apply to official Windows releases starting with the first release cut after SignPath approval.
+
+### What is Signed
+- **Platform:** Windows (`x64`).
+- **Artifacts:** Only official release binaries built directly from the public repository (`https://github.com/DTA563/Tidemark`) via our automated GitHub Actions release workflow ([`.github/workflows/release.yml`](.github/workflows/release.yml)) — specifically the per-user NSIS installer (`Tidemark_<version>_x64-setup.exe`) and the standalone application executable (`ra-app.exe`).
+- Local developer builds and unrelated third-party binaries are never signed.
+
+### Build & Signing Pipeline
+1. Changes land on `main` through reviewed commits and pass automated CI gates ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+2. A tagged release triggers `.github/workflows/release.yml` on GitHub Actions to build unsigned draft artifacts, CycloneDX SBOM, and SLSA build provenance attestation.
+3. Draft artifacts are submitted to SignPath.io for Authenticode signing.
+4. A designated Approver manually reviews the draft build and approves the signing request using Multi-Factor Authentication (MFA) before SignPath signs via Hardware Security Module (HSM).
+5. Signed binaries are verified with `signtool verify /pa`, re-hashed into `SHA256SUMS.txt`, and published.
+
+### Team Roles
+- **Authors / Committers:** David Abe ([`@DTA563`](https://github.com/DTA563))
+- **Reviewers:** David Abe ([`@DTA563`](https://github.com/DTA563))
+- **Approvers:** David Abe ([`@DTA563`](https://github.com/DTA563), MFA enabled on GitHub and SignPath)
+
+### Privacy Policy
+> "This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it."
+
+In v1, Tidemark has zero network code, zero telemetry, and makes no network requests of any kind. See [`PRIVACY.md`](PRIVACY.md) for the full local data inventory.

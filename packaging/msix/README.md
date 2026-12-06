@@ -4,9 +4,9 @@ This directory contains the reference `AppxManifest.xml` for packaging Tidemark 
 
 ## 1. Account Registration & Nigeria Eligibility Check
 
-1. Register an individual developer account in **Microsoft Partner Center** (`partner.microsoft.com`).
-   - Microsoft's updated individual developer registration flow is free and uses government ID + selfie verification (the older flow charged a one-off $19 fee).
-   - **Action required before submission:** Confirm that **Nigeria** is supported for your individual developer verification and payout/identity region during Partner Center onboarding.
+1. Register an individual developer account starting from the dedicated Microsoft Store portal: **[`https://storedeveloper.microsoft.com`](https://storedeveloper.microsoft.com)** -> **Get started for free** -> **Individual developer (free)**.
+   - Microsoft's updated individual developer registration flow is free and uses government ID + selfie verification via your mobile phone. *(Avoid starting from legacy Partner Center links, which can still show the older $19 payment wall.)*
+   - **Action required before submission:** Confirm that **Nigeria** is supported for your individual developer verification (government-issued Nigerian photo ID such as NIN/National ID, International Passport, or Driver's License + live selfie) and region during onboarding.
 2. Reserve the app name **Tidemark** in Partner Center and note your assigned:
    - `Package/Identity/Name` (e.g., `DTA563.Tidemark` or the Partner Center generated identity)
    - `Package/Identity/Publisher` (`CN=...` GUID string)

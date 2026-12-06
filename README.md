@@ -45,7 +45,7 @@ Download the latest release from [GitHub Releases](https://github.com/DTA563/Tid
 - **Per-user NSIS Installer (`Tidemark_<version>_x64-setup.exe`):** Installs into `%LOCALAPPDATA%\Programs\Tidemark` with no administrator prompt and a standard Windows uninstall entry.
 - **Portable Archive (`tidemark-v<version>-windows-x64-portable.zip`):** Extract and run `ra-app.exe` directly with no installer.
 
-Always verify `SHA256SUMS.txt` before running a downloaded binary (see [`SECURITY.md`](SECURITY.md) and [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) for Windows SmartScreen guidance on early releases).
+Always verify `SHA256SUMS.txt` before running a downloaded binary (see [`SECURITY.md`](SECURITY.md), including the [`Code Signing Policy`](SECURITY.md#code-signing-policy), and [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) for Windows SmartScreen guidance on early releases).
 
 ### Microsoft Store & `winget` (Planned for Signed v1.0)
 
@@ -82,7 +82,7 @@ cargo build --release -p ra-app
 
 ### Trust, Legal & Community
 - [`PRIVACY.md`](PRIVACY.md) — Plain-language privacy policy & local data inventory
-- [`SECURITY.md`](SECURITY.md) — Private vulnerability reporting & artifact verification
+- [`SECURITY.md`](SECURITY.md) — Private vulnerability reporting, Code Signing Policy & artifact verification
 - [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) — SmartScreen, Smart App Control, PPL processes & WebView2 notes
 - [`CHANGELOG.md`](CHANGELOG.md) — Release history
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — Contributor setup & engineering rules
