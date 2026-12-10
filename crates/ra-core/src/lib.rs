@@ -10,13 +10,12 @@ pub use grouping::{
     group_processes_detailed, is_protected_process, normalize_exe_path,
 };
 pub use leak::{
-    evaluate_app_series, should_suppress, LeakEvaluation, LeakSample, SnoozeMode,
-    SuppressionContext,
+    evaluate_app_series, should_suppress, LeakEvaluation, LeakSample, SuppressionContext,
 };
 pub use model::{
     AccessLevel, AppGroup, AppHistory, AppSettings, AppTrend, Confidence, GroupedAppSnapshot,
     HistoryPoint, HistoryRange, LeakAlert, ProcessSample, Pulse, PulseLevel, Sensitivity,
-    SnoozedApp, SystemHistory, SystemHistoryPoint, SystemMemory, SystemSnapshot,
+    SnoozeMode, SnoozedApp, SystemHistory, SystemHistoryPoint, SystemMemory, SystemSnapshot,
 };
 pub use replay::{
     parse_trace_csv, replay_trace_csv, AppReplayOutcome, ReplayError, ReplayMetrics, TraceRow,
@@ -225,6 +224,7 @@ mod tests {
         AppHistory::export_all(&cfg).expect("AppHistory bindings should export");
         SystemHistory::export_all(&cfg).expect("SystemHistory bindings should export");
         AppSettings::export_all(&cfg).expect("AppSettings bindings should export");
+        SnoozeMode::export_all(&cfg).expect("SnoozeMode bindings should export");
         SnoozedApp::export_all(&cfg).expect("SnoozedApp bindings should export");
 
         let barrel = [
@@ -240,6 +240,7 @@ mod tests {
             "export type { Pulse } from \"./Pulse\";",
             "export type { PulseLevel } from \"./PulseLevel\";",
             "export type { Sensitivity } from \"./Sensitivity\";",
+            "export type { SnoozeMode } from \"./SnoozeMode\";",
             "export type { SnoozedApp } from \"./SnoozedApp\";",
             "export type { SystemHistory } from \"./SystemHistory\";",
             "export type { SystemHistoryPoint } from \"./SystemHistoryPoint\";",
@@ -397,5 +398,117 @@ mod tests {
             attn_pulse.sentence,
             "demo.exe has been steadily climbing in the background."
         );
+    }
+
+    #[test]
+    fn handles_unc_paths_invalid_rules_clock_skew_and_post_sleep_boundary() {
+        assert_eq!(
+            normalize_exe_path(r"\\?\UNC\server\share\app.exe"),
+            r"\\server\share\app.exe"
+        );
+
+        let invalid_json = include_str!("../rules.json").replace(r#""sleepGapSeconds": 600"#, r#""sleepGapSeconds": 0"#);
+        assert!(RuleSet::from_json_str(&invalid_json).is_err());
+
+        let rules = RuleSet::default_embedded().expect("embedded rules");
+        let app_key = r"c:\apps\leaky\worker.exe|acme";
+        let mb = 1024 * 1024_u64;
+
+        // Backward clock skew (`now_unix_s < last_alert_ts`) should not trap cooldown forever.
+        let mut leak_series = Vec::new();
+        for i in 0..=24 {
+            leak_series.push(LeakSample {
+                ts_unix_s: 1_760_000_000 + i * 300,
+                commit_bytes: (200 + (i as u64) * 9) * mb,
+                private_ws_bytes: (180 + (i as u64) * 8) * mb,
+                is_foreground: false,
+            });
+        }
+        let backward_clock = evaluate_app_series(
+            app_key,
+            "worker.exe",
+            &leak_series,
+            &rules,
+            Some(&SuppressionContext {
+                now_unix_s: 1_760_007_200,
+                snooze_until: None,
+                ignored: false,
+                last_alert_ts: Some(1_760_099_999),
+                alerts_last_24h: 0,
+            }),
+        );
+        assert!(backward_clock.alert.is_some());
+
+        // Post-sleep warmup should still trim when the pre-sleep sample sits just before window_start.
+        let wake_ts = 1_760_000_000_i64;
+        let window_secs = i64::from(rules.default_rule.window_minutes) * 60;
+        let end_ts = wake_ts + window_secs - 10;
+        let mut sleep_boundary_series = vec![LeakSample {
+            ts_unix_s: wake_ts - 1_200,
+            commit_bytes: 100 * mb,
+            private_ws_bytes: 90 * mb,
+            is_foreground: false,
+        }];
+        // Two huge warmup refault spikes within 600s of wake, followed by completely flat steady memory.
+        sleep_boundary_series.push(LeakSample {
+            ts_unix_s: wake_ts,
+            commit_bytes: 100 * mb,
+            private_ws_bytes: 90 * mb,
+            is_foreground: false,
+        });
+        sleep_boundary_series.push(LeakSample {
+            ts_unix_s: wake_ts + 300,
+            commit_bytes: 400 * mb,
+            private_ws_bytes: 380 * mb,
+            is_foreground: false,
+        });
+        let mut t = wake_ts + 900;
+        while t <= end_ts {
+            sleep_boundary_series.push(LeakSample {
+                ts_unix_s: t,
+                commit_bytes: 400 * mb,
+                private_ws_bytes: 380 * mb,
+                is_foreground: false,
+            });
+            t += 300;
+        }
+        let post_sleep_eval =
+            evaluate_app_series(app_key, "worker.exe", &sleep_boundary_series, &rules, None);
+        assert!(post_sleep_eval.alert.is_none());
+        assert_eq!(post_sleep_eval.trend, AppTrend::Steady);
+
+        // Sparse second half (3 samples in second half of span with 1200s sleep_gap_seconds) should still detect ongoing growth.
+        let mut custom_rules = rules.clone();
+        custom_rules.default_rule.sleep_gap_seconds = 1_500;
+        let mut sparse_tail = Vec::new();
+        for i in 0..14 {
+            sparse_tail.push(LeakSample {
+                ts_unix_s: 1_760_000_000 + i * 200,
+                commit_bytes: (200 + (i as u64) * 6) * mb,
+                private_ws_bytes: (180 + (i as u64) * 5) * mb,
+                is_foreground: false,
+            });
+        }
+        sparse_tail.push(LeakSample {
+            ts_unix_s: 1_760_004_000,
+            commit_bytes: 340 * mb,
+            private_ws_bytes: 310 * mb,
+            is_foreground: false,
+        });
+        sparse_tail.push(LeakSample {
+            ts_unix_s: 1_760_005_200,
+            commit_bytes: 385 * mb,
+            private_ws_bytes: 350 * mb,
+            is_foreground: false,
+        });
+        sparse_tail.push(LeakSample {
+            ts_unix_s: 1_760_006_400,
+            commit_bytes: 430 * mb,
+            private_ws_bytes: 390 * mb,
+            is_foreground: false,
+        });
+        let sparse_eval =
+            evaluate_app_series(app_key, "worker.exe", &sparse_tail, &custom_rules, None);
+        assert!(sparse_eval.alert.is_some(), "sparse tail eval: {sparse_eval:?}");
     }
 }

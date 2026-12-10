@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use ra_core::{
     build_pulse_with_analysis, evaluate_app_series, format_unix_utc, group_processes_detailed,
     AppHistory, AppSettings, AppTrend, GroupedAppSnapshot, HistoryPoint, HistoryRange, LeakAlert,
-    LeakSample, PlatformError, ProcessSource, Pulse, RuleError, RuleSet, Sensitivity, SnoozedApp,
-    SuppressionContext, SystemHistory, SystemHistoryPoint, SystemSnapshot,
+    LeakSample, PlatformError, ProcessSource, Pulse, RuleError, RuleSet, Sensitivity, SnoozeMode,
+    SnoozedApp, SuppressionContext, SystemHistory, SystemHistoryPoint, SystemSnapshot,
 };
 use ra_platform::{is_quiet_or_fullscreen, WindowsProcessSource};
 use ra_store::{SnapshotBatch, Store, StoreError};
@@ -201,8 +201,8 @@ fn evaluate_and_persist_rules(
             .ok()
             .flatten();
         let (snooze_until, ignored) = match snooze_row {
-            Some((_, ref mode)) if mode == "ignore" => (None, true),
-            Some((until, _)) => (Some(until), false),
+            Some((_, SnoozeMode::Ignored)) => (None, true),
+            Some((until, SnoozeMode::Snoozed)) => (Some(until), false),
             None => (None, false),
         };
         let last_alert_ts = writer_store
@@ -614,7 +614,7 @@ impl Engine {
                 .lock()
                 .map_err(|_| "history database is temporarily unavailable".to_string())?;
             store
-                .set_snooze(app_key, until_unix_s, "snooze")
+                .set_snooze(app_key, until_unix_s, SnoozeMode::Snoozed)
                 .map_err(|err| err.to_string())?;
         }
 
@@ -628,7 +628,7 @@ impl Engine {
                 .lock()
                 .map_err(|_| "history database is temporarily unavailable".to_string())?;
             store
-                .set_snooze(app_key, i64::MAX, "ignore")
+                .set_snooze(app_key, i64::MAX, SnoozeMode::Ignored)
                 .map_err(|err| err.to_string())?;
         }
 

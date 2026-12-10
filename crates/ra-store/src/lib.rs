@@ -1,14 +1,15 @@
 use std::fs;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ra_core::{
     extract_app_name_from_key, format_unix_utc, AppSettings, Confidence, GroupedAppSnapshot,
-    HistoryPoint, LeakAlert, SnoozedApp, SystemHistoryPoint, SystemMemory,
+    HistoryPoint, LeakAlert, SnoozeMode, SnoozedApp, SystemHistoryPoint, SystemMemory,
 };
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_RETENTION_DAYS: u32 = 14;
 const ONE_MINUTE_TIER_SECS: i64 = 3_600;
 const FIVE_MINUTE_TIER_SECS: i64 = 86_400;
@@ -16,7 +17,7 @@ const FIVE_MINUTE_TIER_SECS: i64 = 86_400;
 pub const SCHEMA_SQL: &str = r#"
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
-PRAGMA user_version=1;
+PRAGMA user_version=2;
 
 CREATE TABLE IF NOT EXISTS app(
     id INTEGER PRIMARY KEY,
@@ -36,6 +37,8 @@ CREATE TABLE IF NOT EXISTS sample(
     PRIMARY KEY(app_id, ts)
 ) WITHOUT ROWID;
 
+CREATE INDEX IF NOT EXISTS idx_sample_ts ON sample(ts);
+
 CREATE TABLE IF NOT EXISTS sys_sample(
     ts INTEGER PRIMARY KEY,
     commit_total INTEGER,
@@ -52,8 +55,13 @@ CREATE TABLE IF NOT EXISTS alert(
     resolved_at INTEGER,
     slope_bph REAL,
     confidence TEXT,
-    state TEXT
+    state TEXT,
+    since_ts INTEGER NOT NULL DEFAULT 0,
+    growth_bytes INTEGER NOT NULL DEFAULT 0,
+    window_minutes INTEGER NOT NULL DEFAULT 180
 );
+
+CREATE INDEX IF NOT EXISTS idx_alert_state ON alert(state, app_id, raised_at);
 
 CREATE TABLE IF NOT EXISTS snooze(
     app_id INTEGER PRIMARY KEY,
@@ -132,12 +140,13 @@ impl Store {
         Self::from_connection(conn)
     }
 
-    fn from_connection(conn: Connection) -> Result<Self, StoreError> {
+    fn from_connection(mut conn: Connection) -> Result<Self, StoreError> {
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL;
+            "PRAGMA busy_timeout=5000;
+             PRAGMA journal_mode=WAL;
              PRAGMA synchronous=NORMAL;
              PRAGMA foreign_keys=ON;
-             PRAGMA busy_timeout=5000;",
+             PRAGMA journal_size_limit=16777216;",
         )
         .map_err(init_err)?;
 
@@ -148,6 +157,21 @@ impl Store {
         match version {
             0 => {
                 conn.execute_batch(SCHEMA_SQL).map_err(init_err)?;
+            }
+            1 => {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(init_err)?;
+                tx.execute_batch(
+                    "ALTER TABLE alert ADD COLUMN since_ts INTEGER NOT NULL DEFAULT 0;
+                     ALTER TABLE alert ADD COLUMN growth_bytes INTEGER NOT NULL DEFAULT 0;
+                     ALTER TABLE alert ADD COLUMN window_minutes INTEGER NOT NULL DEFAULT 180;
+                     CREATE INDEX IF NOT EXISTS idx_sample_ts ON sample(ts);
+                     CREATE INDEX IF NOT EXISTS idx_alert_state ON alert(state, app_id, raised_at);
+                     PRAGMA user_version=2;",
+                )
+                .map_err(init_err)?;
+                tx.commit().map_err(init_err)?;
             }
             SCHEMA_VERSION => {}
             found => {
@@ -178,7 +202,10 @@ impl Store {
             return Ok(());
         }
 
-        let tx = self.conn.transaction().map_err(query_err)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(query_err)?;
         {
             let mut upsert_app = tx
                 .prepare_cached(
@@ -338,19 +365,39 @@ impl Store {
         Ok(i64_to_u64(high))
     }
 
+    pub fn earliest_system_sample_ts(&self) -> Result<Option<i64>, StoreError> {
+        let ts: Option<i64> = self
+            .conn
+            .query_row("SELECT MIN(ts) FROM sys_sample", [], |row| row.get(0))
+            .map_err(query_err)?;
+        Ok(ts)
+    }
+
     pub fn apply_retention(
         &mut self,
         now_unix_s: i64,
         retention_days: u32,
     ) -> Result<RetentionReport, StoreError> {
         let days = i64::from(retention_days.max(1));
-        let cutoff = now_unix_s.saturating_sub(days.saturating_mul(FIVE_MINUTE_TIER_SECS));
-        let cutoff_5m = now_unix_s.saturating_sub(FIVE_MINUTE_TIER_SECS).max(cutoff);
+        let cutoff = now_unix_s
+            .saturating_sub(days.saturating_mul(FIVE_MINUTE_TIER_SECS))
+            .div_euclid(300)
+            .saturating_mul(300);
+        let cutoff_5m = now_unix_s
+            .saturating_sub(FIVE_MINUTE_TIER_SECS)
+            .div_euclid(300)
+            .saturating_mul(300)
+            .max(cutoff);
         let cutoff_1m = now_unix_s
             .saturating_sub(ONE_MINUTE_TIER_SECS)
+            .div_euclid(60)
+            .saturating_mul(60)
             .max(cutoff_5m);
 
-        let tx = self.conn.transaction().map_err(query_err)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(query_err)?;
 
         let samples_deleted = tx
             .execute("DELETE FROM sample WHERE ts < ?1", params![cutoff])
@@ -365,6 +412,22 @@ impl Store {
         let samples_rolled_5m = rollup_sample_tier(&tx, cutoff, cutoff_5m, 300)?;
         rollup_sys_tier(&tx, cutoff, cutoff_5m, 300)?;
 
+        tx.execute(
+            "DELETE FROM alert
+             WHERE state != 'active'
+               AND COALESCE(resolved_at, raised_at) < ?1",
+            params![cutoff],
+        )
+        .map_err(query_err)?;
+        tx.execute(
+            "DELETE FROM app
+             WHERE NOT EXISTS (SELECT 1 FROM sample s WHERE s.app_id = app.id)
+               AND NOT EXISTS (SELECT 1 FROM alert al WHERE al.app_id = app.id)
+               AND NOT EXISTS (SELECT 1 FROM snooze sn WHERE sn.app_id = app.id)",
+            [],
+        )
+        .map_err(query_err)?;
+
         tx.commit().map_err(query_err)?;
 
         Ok(RetentionReport {
@@ -376,7 +439,10 @@ impl Store {
     }
 
     pub fn wipe_all(&mut self) -> Result<(), StoreError> {
-        let tx = self.conn.transaction().map_err(query_err)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(query_err)?;
         tx.execute_batch(
             "DELETE FROM sample;
              DELETE FROM sys_sample;
@@ -387,7 +453,9 @@ impl Store {
         )
         .map_err(query_err)?;
         tx.commit().map_err(query_err)?;
-        self.conn.execute_batch("VACUUM;").map_err(query_err)?;
+        self.conn
+            .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(query_err)?;
         Ok(())
     }
 
@@ -397,16 +465,30 @@ impl Store {
         raised_at: i64,
         state: &str,
     ) -> Result<(), StoreError> {
-        let tx = self.conn.transaction().map_err(query_err)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(query_err)?;
         let app_id = ensure_app_id(&tx, &alert.app_key, raised_at)?;
         let conf_str = confidence_to_str(alert.confidence);
+        let since_ts = parse_unix_utc(&alert.since).unwrap_or(raised_at);
+        let growth_bytes = u64_to_i64(alert.growth_bytes);
+        let window_minutes = i64::from(alert.window_minutes.max(1));
         tx.execute(
-            "INSERT INTO alert(id, app_id, rule_id, raised_at, resolved_at, slope_bph, confidence, state)
-             VALUES(?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7)
+            "INSERT INTO alert(
+                 id, app_id, rule_id, raised_at, resolved_at, slope_bph, confidence, state,
+                 since_ts, growth_bytes, window_minutes
+             )
+             VALUES(?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(id) DO UPDATE SET
+                 raised_at = excluded.raised_at,
+                 resolved_at = NULL,
                  slope_bph = excluded.slope_bph,
                  confidence = excluded.confidence,
-                 state = excluded.state",
+                 state = excluded.state,
+                 since_ts = excluded.since_ts,
+                 growth_bytes = excluded.growth_bytes,
+                 window_minutes = excluded.window_minutes",
             params![
                 alert.id,
                 app_id,
@@ -415,6 +497,9 @@ impl Store {
                 alert.slope_bytes_per_hour,
                 conf_str,
                 state,
+                since_ts,
+                growth_bytes,
+                window_minutes,
             ],
         )
         .map_err(query_err)?;
@@ -425,7 +510,8 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare_cached(
-                "SELECT al.id, a.key, al.rule_id, al.raised_at, al.slope_bph, al.confidence
+                "SELECT al.id, a.key, al.rule_id, al.raised_at, al.slope_bph, al.confidence,
+                        al.since_ts, al.growth_bytes, al.window_minutes
                  FROM alert al
                  INNER JOIN app a ON a.id = al.app_id
                  WHERE al.state = 'active'
@@ -441,17 +527,35 @@ impl Store {
                 let raised_at: i64 = row.get(3)?;
                 let slope_bph: f64 = row.get(4)?;
                 let confidence_raw: String = row.get(5)?;
-                let window_minutes: u32 = 120;
-                let estimated_growth = (slope_bph.max(0.0) * 2.0).round();
-                let growth_bytes = if estimated_growth.is_finite() && estimated_growth >= 0.0 {
-                    estimated_growth as u64
+                let stored_since_ts: i64 = row.get(6)?;
+                let stored_growth_bytes: i64 = row.get(7)?;
+                let stored_window_minutes: i64 = row.get(8)?;
+
+                let since_ts = if stored_since_ts > 0 {
+                    stored_since_ts
                 } else {
-                    0
+                    raised_at
+                };
+                let window_minutes = if stored_window_minutes > 0 {
+                    i64_to_u32(stored_window_minutes)
+                } else {
+                    180
+                };
+                let growth_bytes = if stored_growth_bytes > 0 {
+                    i64_to_u64(stored_growth_bytes)
+                } else {
+                    let estimated_growth =
+                        (slope_bph.max(0.0) * (f64::from(window_minutes) / 60.0)).round();
+                    if estimated_growth.is_finite() && estimated_growth >= 0.0 {
+                        estimated_growth as u64
+                    } else {
+                        0
+                    }
                 };
                 Ok(LeakAlert {
                     id,
                     app_key,
-                    since: format_unix_utc(raised_at),
+                    since: format_unix_utc(since_ts),
                     slope_bytes_per_hour: slope_bph,
                     growth_bytes,
                     window_minutes,
@@ -515,17 +619,25 @@ impl Store {
         &mut self,
         app_key: &str,
         until_unix_s: i64,
-        mode: &str,
+        mode: SnoozeMode,
     ) -> Result<(), StoreError> {
-        let tx = self.conn.transaction().map_err(query_err)?;
-        let app_id = ensure_app_id(&tx, app_key, 0)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(query_err)?;
+        let now_unix_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+            .unwrap_or(0);
+        let app_id = ensure_app_id(&tx, app_key, now_unix_s)?;
+        let mode_str = snooze_mode_to_str(mode);
         tx.execute(
             "INSERT INTO snooze(app_id, until, mode)
              VALUES(?1, ?2, ?3)
              ON CONFLICT(app_id) DO UPDATE SET
                  until = excluded.until,
                  mode = excluded.mode",
-            params![app_id, until_unix_s, mode],
+            params![app_id, until_unix_s, mode_str],
         )
         .map_err(query_err)?;
         tx.execute(
@@ -536,7 +648,7 @@ impl Store {
         tx.commit().map_err(query_err)
     }
 
-    pub fn get_snooze_for_app(&self, app_key: &str) -> Result<Option<(i64, String)>, StoreError> {
+    pub fn get_snooze_for_app(&self, app_key: &str) -> Result<Option<(i64, SnoozeMode)>, StoreError> {
         let mut stmt = self
             .conn
             .prepare_cached(
@@ -549,8 +661,8 @@ impl Store {
         let mut rows = stmt.query(params![app_key]).map_err(query_err)?;
         if let Some(row) = rows.next().map_err(query_err)? {
             let until: i64 = row.get(0).map_err(query_err)?;
-            let mode: String = row.get(1).map_err(query_err)?;
-            Ok(Some((until, mode)))
+            let raw_mode: String = row.get(1).map_err(query_err)?;
+            Ok(Some((until, str_to_snooze_mode(&raw_mode))))
         } else {
             Ok(None)
         }
@@ -602,13 +714,14 @@ impl Store {
                 let app_key: String = row.get(0)?;
                 let raw_name: String = row.get(1)?;
                 let until: i64 = row.get(2)?;
-                let mode: String = row.get(3)?;
+                let raw_mode: String = row.get(3)?;
+                let mode = str_to_snooze_mode(&raw_mode);
                 let app_name = if raw_name.trim().is_empty() {
                     extract_app_name_from_key(&app_key).to_string()
                 } else {
                     raw_name
                 };
-                let until_ts = if mode == "ignore" || until == i64::MAX {
+                let until_ts = if mode == SnoozeMode::Ignored || until == i64::MAX {
                     None
                 } else {
                     Some(format_unix_utc(until))
@@ -738,11 +851,61 @@ impl Store {
 }
 
 fn csv_escape(value: &str) -> String {
-    if value.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", value.replace('"', "\"\""))
+    let safe = if value.starts_with(['=', '+', '-', '@', '\t']) {
+        format!("'{value}")
     } else {
         value.to_string()
+    };
+    if safe.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    } else {
+        safe
     }
+}
+
+fn snooze_mode_to_str(mode: SnoozeMode) -> &'static str {
+    match mode {
+        SnoozeMode::Snoozed => "snoozed",
+        SnoozeMode::Ignored => "ignored",
+    }
+}
+
+fn str_to_snooze_mode(raw: &str) -> SnoozeMode {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ignore" | "ignored" => SnoozeMode::Ignored,
+        _ => SnoozeMode::Snoozed,
+    }
+}
+
+fn parse_unix_utc(stamp: &str) -> Option<i64> {
+    let bytes = stamp.as_bytes();
+    if bytes.len() != 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || bytes[19] != b'Z'
+    {
+        return None;
+    }
+
+    let year: i64 = stamp[0..4].parse().ok()?;
+    let month: i64 = stamp[5..7].parse().ok()?;
+    let day: i64 = stamp[8..10].parse().ok()?;
+    let hour: i64 = stamp[11..13].parse().ok()?;
+    let minute: i64 = stamp[14..16].parse().ok()?;
+    let second: i64 = stamp[17..19].parse().ok()?;
+
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m_adj = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * m_adj + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
 fn ensure_app_id(tx: &Transaction<'_>, app_key: &str, first_seen: i64) -> Result<i64, StoreError> {
@@ -813,15 +976,22 @@ fn rollup_sample_tier(
                 CAST(ROUND(AVG(ws_b)) AS INTEGER)
          FROM sample
          WHERE ts >= ?1 AND ts < ?2
-         GROUP BY app_id, (ts / ?3) * ?3",
+         GROUP BY app_id, (ts / ?3) * ?3
+         HAVING COUNT(*) > 1 OR MAX(ts % ?3) != 0",
         params![start_inclusive, end_exclusive, bucket_secs],
     )
     .map_err(query_err)?;
 
     let removed = tx
         .execute(
-            "DELETE FROM sample WHERE ts >= ?1 AND ts < ?2",
-            params![start_inclusive, end_exclusive],
+            "DELETE FROM sample
+             WHERE ts >= ?1 AND ts < ?2
+               AND EXISTS (
+                   SELECT 1 FROM _rollup_sample r
+                   WHERE r.app_id = sample.app_id
+                     AND r.ts = (sample.ts / ?3) * ?3
+               )",
+            params![start_inclusive, end_exclusive, bucket_secs],
         )
         .map_err(query_err)?;
 
@@ -870,14 +1040,20 @@ fn rollup_sys_tier(
                 CAST(ROUND(AVG(phys_avail)) AS INTEGER)
          FROM sys_sample
          WHERE ts >= ?1 AND ts < ?2
-         GROUP BY (ts / ?3) * ?3",
+         GROUP BY (ts / ?3) * ?3
+         HAVING COUNT(*) > 1 OR MAX(ts % ?3) != 0",
         params![start_inclusive, end_exclusive, bucket_secs],
     )
     .map_err(query_err)?;
 
     tx.execute(
-        "DELETE FROM sys_sample WHERE ts >= ?1 AND ts < ?2",
-        params![start_inclusive, end_exclusive],
+        "DELETE FROM sys_sample
+         WHERE ts >= ?1 AND ts < ?2
+           AND EXISTS (
+               SELECT 1 FROM _rollup_sys r
+               WHERE r.ts = (sys_sample.ts / ?3) * ?3
+           )",
+        params![start_inclusive, end_exclusive, bucket_secs],
     )
     .map_err(query_err)?;
 
@@ -962,7 +1138,7 @@ mod tests {
 
     #[test]
     fn schema_contains_expected_tables_and_wal_pragma() {
-        assert_eq!(SCHEMA_VERSION, 1);
+        assert_eq!(SCHEMA_VERSION, 2);
         assert!(SCHEMA_SQL.contains("PRAGMA journal_mode=WAL;"));
         for table in [
             "app(",
@@ -984,7 +1160,7 @@ mod tests {
         let temp = TempDb::new("wal");
         {
             let store = Store::open(&temp.path).expect("first open should succeed");
-            assert_eq!(store.user_version().expect("user_version"), 1);
+            assert_eq!(store.user_version().expect("user_version"), 2);
             assert_eq!(
                 store
                     .journal_mode()
@@ -995,7 +1171,7 @@ mod tests {
         }
 
         let reopened = Store::open(&temp.path).expect("reopen should be idempotent");
-        assert_eq!(reopened.user_version().expect("user_version"), 1);
+        assert_eq!(reopened.user_version().expect("user_version"), 2);
     }
 
     #[test]
@@ -1113,6 +1289,9 @@ mod tests {
         let active = store.list_active_alerts().expect("list active");
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].id, "alert-demo-1");
+        assert_eq!(active[0].since, "2026-12-02T00:00:00Z");
+        assert_eq!(active[0].growth_bytes, 200_000_000);
+        assert_eq!(active[0].window_minutes, 120);
         assert_eq!(active[0].confidence, Confidence::High);
         assert_eq!(store.count_alerts_since(1_760_000_000).expect("count"), 1);
         assert_eq!(
@@ -1123,7 +1302,7 @@ mod tests {
         );
 
         store
-            .set_snooze(app_key, 1_760_010_800, "snooze")
+            .set_snooze(app_key, 1_760_010_800, SnoozeMode::Snoozed)
             .expect("set snooze");
         assert!(store
             .list_active_alerts()
@@ -1131,15 +1310,15 @@ mod tests {
             .is_empty());
         assert_eq!(
             store.get_snooze_for_app(app_key).expect("get snooze"),
-            Some((1_760_010_800, "snooze".to_string()))
+            Some((1_760_010_800, SnoozeMode::Snoozed))
         );
 
         store
-            .set_snooze(app_key, i64::MAX, "ignore")
+            .set_snooze(app_key, i64::MAX, SnoozeMode::Ignored)
             .expect("set ignore");
         assert_eq!(
             store.get_snooze_for_app(app_key).expect("get ignore"),
-            Some((i64::MAX, "ignore".to_string()))
+            Some((i64::MAX, SnoozeMode::Ignored))
         );
 
         store.wipe_all().expect("wipe all");
@@ -1174,25 +1353,77 @@ mod tests {
         let app_a = r"c:\apps\alpha.exe|acme";
         let app_b = r"c:\apps\beta.exe|acme";
         store
-            .set_snooze(app_a, 1_760_010_800, "snooze")
+            .set_snooze(app_a, 1_760_010_800, SnoozeMode::Snoozed)
             .expect("snooze alpha");
         store
-            .set_snooze(app_b, i64::MAX, "ignore")
+            .set_snooze(app_b, i64::MAX, SnoozeMode::Ignored)
             .expect("ignore beta");
 
         let list = store.list_snoozes().expect("list snoozes");
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].app_key, app_a);
-        assert_eq!(list[0].mode, "snooze");
+        assert_eq!(list[0].mode, SnoozeMode::Snoozed);
         assert_eq!(list[0].until_ts.as_deref(), Some("2025-10-09T11:53:20Z"));
         assert_eq!(list[1].app_key, app_b);
-        assert_eq!(list[1].mode, "ignore");
+        assert_eq!(list[1].mode, SnoozeMode::Ignored);
         assert_eq!(list[1].until_ts, None);
 
         store.clear_snooze(app_a).expect("clear snooze alpha");
         let after_clear = store.list_snoozes().expect("list after clear");
         assert_eq!(after_clear.len(), 1);
         assert_eq!(after_clear[0].app_key, app_b);
+    }
+
+    #[test]
+    fn migrates_v1_schema_and_avoids_double_averaging_on_repeated_retention() {
+        let temp = TempDb::new("v1_migrate");
+        fs::create_dir_all(&temp.dir).expect("create temp dir");
+        {
+            let conn = Connection::open(&temp.path).expect("open raw v1 conn");
+            conn.execute_batch(
+                "PRAGMA user_version=1;
+                 CREATE TABLE app(id INTEGER PRIMARY KEY, key TEXT UNIQUE, name TEXT, exe_path TEXT, publisher TEXT, first_seen INTEGER);
+                 CREATE TABLE sample(app_id INTEGER, ts INTEGER, procs INTEGER, commit_b INTEGER, ws_b INTEGER, PRIMARY KEY(app_id, ts)) WITHOUT ROWID;
+                 CREATE TABLE sys_sample(ts INTEGER PRIMARY KEY, commit_total INTEGER, commit_limit INTEGER, phys_total INTEGER, phys_avail INTEGER);
+                 CREATE TABLE alert(id TEXT PRIMARY KEY, app_id INTEGER, rule_id TEXT, raised_at INTEGER, resolved_at INTEGER, slope_bph REAL, confidence TEXT, state TEXT);
+                 CREATE TABLE snooze(app_id INTEGER PRIMARY KEY, until INTEGER, mode TEXT);
+                 CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT);
+                 INSERT INTO app(id, key, name, first_seen) VALUES(1, 'c:\\apps\\legacy.exe', 'legacy.exe', 1760000000);
+                 INSERT INTO snooze(app_id, until, mode) VALUES(1, 9223372036854775807, 'ignore');",
+            )
+            .expect("seed v1 schema");
+        }
+
+        let mut store = Store::open(&temp.path).expect("migrate v1 -> v2");
+        assert_eq!(store.user_version().expect("user_version"), 2);
+        let snoozes = store.list_snoozes().expect("legacy ignore normalized");
+        assert_eq!(snoozes.len(), 1);
+        assert_eq!(snoozes[0].mode, SnoozeMode::Ignored);
+        assert_eq!(store.earliest_system_sample_ts().expect("min ts"), None);
+
+        // Repeated retention passes must not re-average an existing bucket with a new sample.
+        let base_bucket = 1_759_800_000_i64;
+        store
+            .record_batches(&[
+                make_batch(base_bucket + 10, 1_000, 1_000, 1),
+                make_batch(base_bucket + 20, 1_000, 1_000, 1),
+                make_batch(base_bucket + 30, 1_000, 1_000, 1),
+                make_batch(base_bucket + 40, 1_000, 1_000, 1),
+                make_batch(base_bucket + 50, 1_000, 1_000, 1),
+            ])
+            .expect("seed rolled bucket");
+        store
+            .apply_retention(base_bucket + 90_000, 14)
+            .expect("first retention");
+        store
+            .apply_retention(base_bucket + 90_300, 14)
+            .expect("second retention idempotent");
+        let pts = store
+            .get_app_history(r"c:\apps\demo.exe|demo inc.", 0, i64::MAX)
+            .expect("retained");
+        assert_eq!(pts.len(), 1);
+        assert_eq!(pts[0].ts_unix_s, base_bucket);
+        assert_eq!(pts[0].commit_bytes, 1_000);
     }
 
     #[test]

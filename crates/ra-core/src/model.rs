@@ -238,6 +238,14 @@ impl Default for AppSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub enum SnoozeMode {
+    Snoozed,
+    Ignored,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(rename_all = "camelCase")]
@@ -245,5 +253,5 @@ pub struct SnoozedApp {
     pub app_key: String,
     pub app_name: String,
     pub until_ts: Option<String>,
-    pub mode: String,
+    pub mode: SnoozeMode,
 }

@@ -32,8 +32,13 @@ pub fn is_protected_process(name: &str) -> bool {
 
 pub fn normalize_exe_path(path: &str) -> String {
     let trimmed = path.trim();
+    if let Some(prefix) = trimmed.get(..8) {
+        if prefix.eq_ignore_ascii_case(r"\\?\UNC\") {
+            return format!(r"\\{}", trimmed[8..].replace('/', r"\"));
+        }
+    }
     let stripped = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
-    stripped.replace('/', "\\")
+    stripped.replace('/', r"\")
 }
 
 pub fn group_key(sample: &ProcessSample) -> String {

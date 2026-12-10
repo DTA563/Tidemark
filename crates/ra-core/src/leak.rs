@@ -37,12 +37,6 @@ pub struct LeakEvaluation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SnoozeMode {
-    Snooze,
-    Ignore,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SuppressionContext {
     pub now_unix_s: i64,
     pub snooze_until: Option<i64>,
@@ -62,7 +56,8 @@ pub fn should_suppress(rule: &EffectiveRule, ctx: &SuppressionContext) -> Option
     }
     if let Some(last) = ctx.last_alert_ts {
         let cooldown_secs = i64::from(rule.cooldown_minutes).saturating_mul(60);
-        if ctx.now_unix_s.saturating_sub(last) < cooldown_secs {
+        // Ignore stale future `last_alert_ts` after backward wall-clock skew.
+        if ctx.now_unix_s >= last && ctx.now_unix_s.saturating_sub(last) < cooldown_secs {
             return Some("cooldown");
         }
     }
@@ -186,11 +181,11 @@ fn theil_sen_and_r2(samples: &[LeakSample]) -> (f64, f64) {
         return (0.0, 0.0);
     }
 
-    let t0 = sub[0].ts_unix_s;
+    let t0 = i128::from(sub[0].ts_unix_s);
     let mut slopes_bph = Vec::with_capacity((sub.len() * (sub.len() - 1)) / 2);
     for i in 0..sub.len() {
         for j in (i + 1)..sub.len() {
-            let dt = sub[j].ts_unix_s - sub[i].ts_unix_s;
+            let dt = i128::from(sub[j].ts_unix_s) - i128::from(sub[i].ts_unix_s);
             if dt <= 0 {
                 continue;
             }
@@ -209,7 +204,7 @@ fn theil_sen_and_r2(samples: &[LeakSample]) -> (f64, f64) {
 
     let residuals: Vec<f64> = sub
         .iter()
-        .map(|s| (s.commit_bytes as f64) - slope_bps * ((s.ts_unix_s - t0) as f64))
+        .map(|s| (s.commit_bytes as f64) - slope_bps * ((i128::from(s.ts_unix_s) - t0) as f64))
         .collect();
     let intercept = median_f64(&residuals);
 
@@ -218,7 +213,7 @@ fn theil_sen_and_r2(samples: &[LeakSample]) -> (f64, f64) {
     let mut ss_res = 0.0;
     for s in &sub {
         let y = s.commit_bytes as f64;
-        let y_hat = intercept + slope_bps * ((s.ts_unix_s - t0) as f64);
+        let y_hat = intercept + slope_bps * ((i128::from(s.ts_unix_s) - t0) as f64);
         ss_tot += (y - mean_y).powi(2);
         ss_res += (y - y_hat).powi(2);
     }
@@ -355,14 +350,27 @@ fn second_half_growth(cleaned: &[LeakSample]) -> i128 {
     }
     let first_ts = cleaned[0].ts_unix_s;
     let last_ts = cleaned[cleaned.len() - 1].ts_unix_s;
-    let mid_ts = first_ts + (last_ts - first_ts) / 2;
+    let half_span = i64::try_from((i128::from(last_ts) - i128::from(first_ts)) / 2).unwrap_or(0);
+    let mid_ts = first_ts.saturating_add(half_span);
     let split_idx = cleaned
         .partition_point(|s| s.ts_unix_s < mid_ts)
         .clamp(1, cleaned.len() - 1);
 
-    let (_, end_med) = edge_medians(cleaned);
-    let (mid_med, _) = edge_medians(&cleaned[split_idx..]);
-    i128::from(end_med) - i128::from(mid_med)
+    let tail = &cleaned[split_idx..];
+    if tail.len() >= 4 {
+        let (_, end_med) = edge_medians(cleaned);
+        let (mid_med, _) = edge_medians(tail);
+        i128::from(end_med) - i128::from(mid_med)
+    } else if tail.len() >= 2 {
+        let half = tail.len() / 2;
+        let mid_vals: Vec<u64> = tail[..half].iter().map(|s| s.commit_bytes).collect();
+        let end_vals: Vec<u64> = tail[half..].iter().map(|s| s.commit_bytes).collect();
+        i128::from(median_u64(&end_vals)) - i128::from(median_u64(&mid_vals))
+    } else {
+        let prev = cleaned[split_idx - 1].commit_bytes;
+        let last = tail[tail.len() - 1].commit_bytes;
+        i128::from(last) - i128::from(prev)
+    }
 }
 
 fn is_trough_recovery(
@@ -395,8 +403,15 @@ fn is_trough_recovery(
     }
 
     // After a material trough below a previous peak, net new memory growth must exceed
-    // `min_growth_bytes` beyond that prior peak rather than measuring from the trough bottom.
-    end_median < peak_for_deepest.saturating_add(effective.min_growth_bytes)
+    // `min_growth_bytes` (relaxed only by `trough_recovery_tolerance_ratio`) beyond that peak.
+    let excess_ratio = (1.0 - effective.trough_recovery_tolerance_ratio).clamp(0.5, 1.0);
+    let required_excess = ((effective.min_growth_bytes as f64) * excess_ratio).round();
+    let required_excess_bytes = if required_excess.is_finite() && required_excess >= 0.0 {
+        required_excess as u64
+    } else {
+        effective.min_growth_bytes
+    };
+    end_median < peak_for_deepest.saturating_add(required_excess_bytes)
 }
 
 fn compute_confidence(monotonicity: f64, r_squared: f64, span_secs: i64) -> Confidence {
@@ -453,8 +468,15 @@ pub fn evaluate_app_series(
         .filter(|s| s.ts_unix_s >= window_start)
         .collect();
 
+    let win_start_idx = sorted.partition_point(|s| s.ts_unix_s < window_start);
+    let gap_before_window = win_start_idx > 0
+        && win_start_idx < sorted.len()
+        && (i128::from(sorted[win_start_idx].ts_unix_s)
+            - i128::from(sorted[win_start_idx - 1].ts_unix_s))
+            >= i128::from(effective.sleep_gap_seconds);
+
     let mut segments = split_awake_segments(&window, effective.sleep_gap_seconds);
-    let resumed_from_sleep = segments.len() > 1;
+    let resumed_from_sleep = segments.len() > 1 || gap_before_window;
     let active_raw = segments.pop().unwrap_or_default();
     for prior_seg in segments {
         baseline.extend(prior_seg);
@@ -470,7 +492,12 @@ pub fn evaluate_app_series(
 
     let cleaned_span_secs = cleaned
         .last()
-        .and_then(|end| cleaned.first().map(|start| end.ts_unix_s - start.ts_unix_s))
+        .and_then(|end| {
+            cleaned.first().map(|start| {
+                i64::try_from(i128::from(end.ts_unix_s) - i128::from(start.ts_unix_s))
+                    .unwrap_or(i64::MAX)
+            })
+        })
         .unwrap_or(0);
 
     if cleaned.len() < LEARNING_MIN_SAMPLES || cleaned_span_secs < LEARNING_MIN_SPAN_SECS {
@@ -569,7 +596,11 @@ pub fn evaluate_app_series(
         let since_ts = cleaned[0].ts_unix_s;
         let window_minutes = u32::try_from((cleaned_span_secs / 60).max(1)).unwrap_or(u32::MAX);
         Some(LeakAlert {
-            id: format!("alert-{:016x}-{since_ts}", stable_hash_hex(app_key)),
+            id: format!(
+                "alert-{:016x}-{}",
+                stable_hash_hex(app_key),
+                effective.rule_id
+            ),
             app_key: app_key.to_string(),
             since: format_unix_utc(since_ts),
             slope_bytes_per_hour: slope_bph,

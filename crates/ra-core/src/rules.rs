@@ -98,6 +98,76 @@ fn stem_from_name(name: &str) -> String {
     lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
 }
 
+fn validate_finite_ratio(name: &str, value: f64, allow_zero: bool) -> Result<(), RuleError> {
+    if !value.is_finite() || value < 0.0 || (!allow_zero && value == 0.0) || value > 1.0 {
+        return Err(RuleError::Parse(format!(
+            "{name} must be a finite ratio in [0.0, 1.0]"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_rule_config(cfg: &LeakRuleConfig) -> Result<(), RuleError> {
+    if cfg.id.trim().is_empty() {
+        return Err(RuleError::Parse("defaultRule.id must not be empty".into()));
+    }
+    if cfg.window_minutes == 0 {
+        return Err(RuleError::Parse("windowMinutes must be > 0".into()));
+    }
+    if cfg.min_span_minutes == 0 {
+        return Err(RuleError::Parse("minSpanMinutes must be > 0".into()));
+    }
+    if cfg.min_samples < 2 {
+        return Err(RuleError::Parse("minSamples must be >= 2".into()));
+    }
+    if cfg.sleep_gap_seconds <= 0 {
+        return Err(RuleError::Parse("sleepGapSeconds must be > 0".into()));
+    }
+    if cfg.foreground_carryover_seconds < 0 {
+        return Err(RuleError::Parse(
+            "foregroundCarryoverSeconds must be >= 0".into(),
+        ));
+    }
+    validate_finite_ratio("minMonotonicity", cfg.min_monotonicity, true)?;
+    validate_finite_ratio("maxForegroundRatio", cfg.max_foreground_ratio, true)?;
+    validate_finite_ratio(
+        "maxForegroundGrowthShare",
+        cfg.max_foreground_growth_share,
+        true,
+    )?;
+    validate_finite_ratio(
+        "troughRecoveryToleranceRatio",
+        cfg.trough_recovery_tolerance_ratio,
+        true,
+    )?;
+    validate_finite_ratio(
+        "minSecondHalfGrowthRatio",
+        cfg.min_second_half_growth_ratio,
+        true,
+    )?;
+    validate_finite_ratio("minTailSlopeRatio", cfg.min_tail_slope_ratio, true)?;
+    validate_finite_ratio(
+        "minActiveGrowthIntervalRatio",
+        cfg.min_active_growth_interval_ratio,
+        true,
+    )?;
+    validate_finite_ratio("minRSquared", cfg.min_r_squared, true)?;
+    Ok(())
+}
+
+fn validate_profile(profile: &AppProfile) -> Result<(), RuleError> {
+    if profile.id.trim().is_empty() {
+        return Err(RuleError::Parse("profile.id must not be empty".into()));
+    }
+    if let Some(v) = profile.min_monotonicity {
+        validate_finite_ratio("profile.minMonotonicity", v, true)?;
+    }
+    if let Some(v) = profile.max_foreground_ratio {
+        validate_finite_ratio("profile.maxForegroundRatio", v, true)?;
+    }
+    Ok(())
+}
+
 impl RuleSet {
     pub fn default_embedded() -> Result<Self, RuleError> {
         Self::from_json_str(EMBEDDED_RULES_JSON)
@@ -108,6 +178,10 @@ impl RuleSet {
             serde_json::from_str(raw).map_err(|err| RuleError::Parse(err.to_string()))?;
         if parsed.version != 1 {
             return Err(RuleError::UnsupportedVersion(parsed.version));
+        }
+        validate_rule_config(&parsed.default_rule)?;
+        for profile in &parsed.profiles {
+            validate_profile(profile)?;
         }
         Ok(parsed)
     }

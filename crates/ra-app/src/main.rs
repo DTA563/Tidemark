@@ -933,7 +933,7 @@ mod tests {
         let snoozes = engine.list_snoozes().expect("list snoozes");
         assert_eq!(snoozes.len(), 1);
         assert_eq!(snoozes[0].app_key, key);
-        assert_eq!(snoozes[0].mode, "snooze");
+        assert_eq!(snoozes[0].mode, ra_core::SnoozeMode::Snoozed);
 
         engine.clear_snooze(key).expect("clear snooze");
         assert!(engine.list_snoozes().expect("empty snoozes").is_empty());

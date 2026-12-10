@@ -10,6 +10,7 @@ export type { LeakAlert } from "./LeakAlert";
 export type { Pulse } from "./Pulse";
 export type { PulseLevel } from "./PulseLevel";
 export type { Sensitivity } from "./Sensitivity";
+export type { SnoozeMode } from "./SnoozeMode";
 export type { SnoozedApp } from "./SnoozedApp";
 export type { SystemHistory } from "./SystemHistory";
 export type { SystemHistoryPoint } from "./SystemHistoryPoint";
