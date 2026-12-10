@@ -407,7 +407,8 @@ mod tests {
             r"\\server\share\app.exe"
         );
 
-        let invalid_json = include_str!("../rules.json").replace(r#""sleepGapSeconds": 600"#, r#""sleepGapSeconds": 0"#);
+        let invalid_json = include_str!("../rules.json")
+            .replace(r#""sleepGapSeconds": 600"#, r#""sleepGapSeconds": 0"#);
         assert!(RuleSet::from_json_str(&invalid_json).is_err());
 
         let rules = RuleSet::default_embedded().expect("embedded rules");
@@ -509,6 +510,9 @@ mod tests {
         });
         let sparse_eval =
             evaluate_app_series(app_key, "worker.exe", &sparse_tail, &custom_rules, None);
-        assert!(sparse_eval.alert.is_some(), "sparse tail eval: {sparse_eval:?}");
+        assert!(
+            sparse_eval.alert.is_some(),
+            "sparse tail eval: {sparse_eval:?}"
+        );
     }
 }

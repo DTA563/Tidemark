@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -10,7 +11,9 @@ use ra_core::{
     LeakSample, PlatformError, ProcessSource, Pulse, RuleError, RuleSet, Sensitivity, SnoozeMode,
     SnoozedApp, SuppressionContext, SystemHistory, SystemHistoryPoint, SystemSnapshot,
 };
-use ra_platform::{is_quiet_or_fullscreen, WindowsProcessSource};
+use ra_platform::{
+    is_quiet_or_fullscreen, PowerSessionHandle, PowerSessionMonitor, WindowsProcessSource,
+};
 use ra_store::{SnapshotBatch, Store, StoreError};
 use thiserror::Error;
 
@@ -50,6 +53,7 @@ type ForegroundHistory = HashMap<String, VecDeque<(i64, bool)>>;
 pub trait EventSink: Send + Sync {
     fn emit_pulse(&self, pulse: &Pulse);
     fn emit_alert(&self, alert: &LeakAlert);
+    fn emit_paused(&self, paused: bool);
 }
 
 #[cfg(test)]
@@ -59,6 +63,7 @@ pub struct NoopEventSink;
 impl EventSink for NoopEventSink {
     fn emit_pulse(&self, _pulse: &Pulse) {}
     fn emit_alert(&self, _alert: &LeakAlert) {}
+    fn emit_paused(&self, _paused: bool) {}
 }
 
 #[derive(Default)]
@@ -68,28 +73,31 @@ struct PauseState {
 }
 
 impl PauseState {
-    fn check_paused(&mut self) -> bool {
+    fn check_paused(&mut self) -> (bool, bool) {
         if !self.paused {
-            return false;
+            return (false, false);
         }
         if let Some(deadline) = self.until {
             if Instant::now() >= deadline {
                 self.paused = false;
                 self.until = None;
-                return false;
+                return (false, true);
             }
         }
-        true
+        (true, false)
     }
 }
 
 pub struct Engine {
     latest: Arc<RwLock<LatestSnapshotState>>,
     reader_store: Mutex<Store>,
+    writer_gate: Arc<Mutex<()>>,
+    wipe_epoch: Arc<AtomicU64>,
     shutdown: Arc<(Mutex<bool>, Condvar)>,
     pause_state: Arc<Mutex<PauseState>>,
     settings_state: Arc<RwLock<AppSettings>>,
-    sampler_thread: Option<JoinHandle<()>>,
+    _power_monitor: Option<PowerSessionMonitor>,
+    sampler_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 pub fn resolve_db_path() -> PathBuf {
@@ -125,13 +133,12 @@ fn record_foreground_observations(
     batch: &SnapshotBatch,
     cutoff_unix_s: i64,
 ) {
-    if fg_history.len() > MAX_FG_TRACKED_APPS {
-        fg_history.clear();
-    }
-
     for item in &batch.apps {
         let queue = fg_history.entry(item.group.key.clone()).or_default();
         queue.push_back((batch.ts_unix_s, item.group.is_foreground));
+    }
+
+    fg_history.retain(|_, queue| {
         while let Some((ts, _)) = queue.front() {
             if *ts < cutoff_unix_s {
                 queue.pop_front();
@@ -139,6 +146,16 @@ fn record_foreground_observations(
                 break;
             }
         }
+        !queue.is_empty()
+    });
+
+    if fg_history.len() > MAX_FG_TRACKED_APPS {
+        let current_keys: HashSet<&str> = batch
+            .apps
+            .iter()
+            .map(|item| item.group.key.as_str())
+            .collect();
+        fg_history.retain(|key, _| current_keys.contains(key.as_str()));
     }
 }
 
@@ -155,12 +172,10 @@ fn evaluate_and_persist_rules(
     let mut fresh_alerts: HashMap<String, LeakAlert> = HashMap::new();
 
     let has_baseline = writer_store
-        .get_system_history(0, now_unix_s)
+        .earliest_system_sample_ts()
         .ok()
-        .and_then(|pts| {
-            pts.first()
-                .map(|first| now_unix_s.saturating_sub(first.ts_unix_s) >= BASELINE_MIN_SPAN_SECS)
-        })
+        .flatten()
+        .map(|first_ts| now_unix_s.saturating_sub(first_ts) >= BASELINE_MIN_SPAN_SECS)
         .unwrap_or(false);
 
     let mut alerts_last_24h = writer_store
@@ -234,6 +249,22 @@ fn evaluate_and_persist_rules(
             {
                 alerts_last_24h = alerts_last_24h.saturating_add(1);
                 fresh_alerts.insert(alert.id.clone(), alert);
+            }
+        }
+    }
+
+    let running_keys: HashSet<&str> = current_apps
+        .iter()
+        .map(|item| item.group.key.as_str())
+        .collect();
+    if let Ok(existing_active) = writer_store.list_active_alerts() {
+        for prev in existing_active {
+            let still_running = running_keys.contains(prev.app_key.as_str());
+            let recovered = trends
+                .get(&prev.app_key)
+                .is_some_and(|trend| matches!(trend, AppTrend::Steady | AppTrend::Falling));
+            if !still_running || recovered {
+                let _ = writer_store.resolve_alerts_for_app(&prev.app_key, now_unix_s);
             }
         }
     }
@@ -313,7 +344,17 @@ fn rules_for_sensitivity(base: &RuleSet, sensitivity: Sensitivity) -> RuleSet {
 impl Engine {
     pub fn start_with_sink(db_path: &Path, sink: Arc<dyn EventSink>) -> Result<Self, EngineError> {
         let source = WindowsProcessSource::new()?;
-        Self::start_with_source_and_sink(source, db_path, SAMPLE_INTERVAL, FLUSH_EVERY_TICKS, sink)
+        let power_monitor = PowerSessionMonitor::start().ok();
+        let power_handle = power_monitor.as_ref().map(PowerSessionMonitor::handle);
+        Self::start_with_source_sink_and_power(
+            source,
+            db_path,
+            SAMPLE_INTERVAL,
+            FLUSH_EVERY_TICKS,
+            sink,
+            power_monitor,
+            power_handle,
+        )
     }
 
     #[cfg(test)]
@@ -332,12 +373,33 @@ impl Engine {
         )
     }
 
+    #[cfg(test)]
     pub fn start_with_source_and_sink<S: ProcessSource + Send + 'static>(
+        source: S,
+        db_path: &Path,
+        sample_interval: Duration,
+        flush_every_ticks: u32,
+        sink: Arc<dyn EventSink>,
+    ) -> Result<Self, EngineError> {
+        Self::start_with_source_sink_and_power(
+            source,
+            db_path,
+            sample_interval,
+            flush_every_ticks,
+            sink,
+            None,
+            None,
+        )
+    }
+
+    fn start_with_source_sink_and_power<S: ProcessSource + Send + 'static>(
         mut source: S,
         db_path: &Path,
         sample_interval: Duration,
         flush_every_ticks: u32,
         sink: Arc<dyn EventSink>,
+        power_monitor: Option<PowerSessionMonitor>,
+        power_handle: Option<PowerSessionHandle>,
     ) -> Result<Self, EngineError> {
         let base_rules = load_rules_for_db(db_path)?;
         let mut writer_store = Store::open(db_path)?;
@@ -390,11 +452,15 @@ impl Engine {
             has_baseline,
         }));
 
+        let writer_gate = Arc::new(Mutex::new(()));
+        let wipe_epoch = Arc::new(AtomicU64::new(0));
         let shutdown = Arc::new((Mutex::new(false), Condvar::new()));
         let pause_state = Arc::new(Mutex::new(PauseState::default()));
         let settings_state = Arc::new(RwLock::new(initial_settings));
 
         let thread_latest = Arc::clone(&latest);
+        let thread_gate = Arc::clone(&writer_gate);
+        let thread_wipe_epoch = Arc::clone(&wipe_epoch);
         let thread_shutdown = Arc::clone(&shutdown);
         let thread_pause = Arc::clone(&pause_state);
         let thread_settings = Arc::clone(&settings_state);
@@ -410,10 +476,13 @@ impl Engine {
                     base_rules,
                     fg_history,
                     thread_latest,
+                    thread_gate,
+                    thread_wipe_epoch,
                     thread_shutdown,
                     thread_pause,
                     thread_settings,
                     sink,
+                    power_handle,
                     known_alert_ids,
                     sample_interval,
                     flush_threshold,
@@ -425,10 +494,13 @@ impl Engine {
         Ok(Self {
             latest,
             reader_store: Mutex::new(reader_store),
+            writer_gate,
+            wipe_epoch,
             shutdown,
             pause_state,
             settings_state,
-            sampler_thread: Some(handle),
+            _power_monitor: power_monitor,
+            sampler_thread: Mutex::new(Some(handle)),
         })
     }
 
@@ -439,10 +511,13 @@ impl Engine {
         base_rules: RuleSet,
         mut fg_history: ForegroundHistory,
         latest: Arc<RwLock<LatestSnapshotState>>,
+        writer_gate: Arc<Mutex<()>>,
+        wipe_epoch: Arc<AtomicU64>,
         shutdown: Arc<(Mutex<bool>, Condvar)>,
         pause_state: Arc<Mutex<PauseState>>,
         settings_state: Arc<RwLock<AppSettings>>,
         sink: Arc<dyn EventSink>,
+        power_handle: Option<PowerSessionHandle>,
         mut known_alert_ids: HashSet<String>,
         sample_interval: Duration,
         flush_every_ticks: u32,
@@ -450,6 +525,7 @@ impl Engine {
     ) {
         let (lock, cvar) = &*shutdown;
         let mut tick_count: u32 = 0;
+        let mut seen_wipe_epoch = wipe_epoch.load(Ordering::Acquire);
 
         loop {
             let stop_requested = match lock.lock() {
@@ -470,17 +546,52 @@ impl Engine {
                 break;
             }
 
-            let paused = pause_state
+            let (paused, just_expired) = pause_state
                 .lock()
                 .map(|mut state| state.check_paused())
-                .unwrap_or(false);
+                .unwrap_or((false, false));
+            if just_expired {
+                sink.emit_paused(false);
+            }
             if paused {
                 continue;
+            }
+
+            if let Some(ref power) = power_handle {
+                if power.is_suspended_or_locked() {
+                    continue;
+                }
+            }
+
+            let pre_sample_epoch = wipe_epoch.load(Ordering::Acquire);
+            if pre_sample_epoch != seen_wipe_epoch {
+                fg_history.clear();
+                known_alert_ids.clear();
+                tick_count = 0;
+                seen_wipe_epoch = pre_sample_epoch;
             }
 
             let Ok(snapshot) = source.sample() else {
                 continue;
             };
+
+            if let Some(ref power) = power_handle {
+                if power.consume_warmup_drop() {
+                    continue;
+                }
+            }
+
+            let Ok(_gate) = writer_gate.lock() else {
+                break;
+            };
+            let post_gate_epoch = wipe_epoch.load(Ordering::Acquire);
+            if post_gate_epoch != seen_wipe_epoch {
+                fg_history.clear();
+                known_alert_ids.clear();
+                tick_count = 0;
+                seen_wipe_epoch = post_gate_epoch;
+                continue;
+            }
 
             let settings = settings_state
                 .read()
@@ -599,6 +710,10 @@ impl Engine {
     }
 
     pub fn snooze(&self, app_key: &str, minutes: u32) -> Result<(), String> {
+        let _gate = self
+            .writer_gate
+            .lock()
+            .map_err(|_| "memory sampler is temporarily unavailable".to_string())?;
         let now_unix_s = {
             let guard = self
                 .latest
@@ -622,6 +737,10 @@ impl Engine {
     }
 
     pub fn ignore(&self, app_key: &str) -> Result<(), String> {
+        let _gate = self
+            .writer_gate
+            .lock()
+            .map_err(|_| "memory sampler is temporarily unavailable".to_string())?;
         {
             let mut store = self
                 .reader_store
@@ -813,6 +932,11 @@ impl Engine {
     }
 
     pub fn wipe_data(&self) -> Result<(), String> {
+        let _gate = self
+            .writer_gate
+            .lock()
+            .map_err(|_| "memory sampler is temporarily unavailable".to_string())?;
+        self.wipe_epoch.fetch_add(1, Ordering::AcqRel);
         {
             let mut store = self
                 .reader_store
@@ -857,12 +981,15 @@ impl Engine {
     }
 
     pub fn pause_for(&self, duration: Duration) -> Result<(), String> {
+        let deadline = Instant::now()
+            .checked_add(duration)
+            .ok_or_else(|| "pause duration exceeds clock range".to_string())?;
         let mut guard = self
             .pause_state
             .lock()
             .map_err(|_| "pause state is temporarily unavailable".to_string())?;
         guard.paused = true;
-        guard.until = Some(Instant::now() + duration);
+        guard.until = Some(deadline);
         Ok(())
     }
 
@@ -871,19 +998,25 @@ impl Engine {
             .pause_state
             .lock()
             .map_err(|_| "pause state is temporarily unavailable".to_string())?;
-        Ok(guard.check_paused())
+        Ok(guard.check_paused().0)
     }
-}
 
-impl Drop for Engine {
-    fn drop(&mut self) {
+    pub fn shutdown(&self) {
         let (lock, cvar) = &*self.shutdown;
         if let Ok(mut guard) = lock.lock() {
             *guard = true;
             cvar.notify_all();
         }
-        if let Some(handle) = self.sampler_thread.take() {
-            let _ = handle.join();
+        if let Ok(mut thread_guard) = self.sampler_thread.lock() {
+            if let Some(handle) = thread_guard.take() {
+                let _ = handle.join();
+            }
         }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }

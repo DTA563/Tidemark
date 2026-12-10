@@ -1,15 +1,23 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{mpsc, Arc};
+use std::thread::{self, JoinHandle};
 
 use ra_core::{PlatformError, SystemMemory};
-use windows::core::PCWSTR;
+use windows::core::{HSTRING, PCWSTR};
+use windows::ApplicationModel::{StartupTask, StartupTaskState};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS, HANDLE, WIN32_ERROR,
+    CloseHandle, GetLastError, APPMODEL_ERROR_NO_PACKAGE, ERROR_ALREADY_EXISTS,
+    ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA,
+    ERROR_SUCCESS, HANDLE, HWND, LPARAM, LRESULT, WIN32_ERROR, WPARAM,
 };
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
+use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::{
     GetPerformanceInfo, GetProcessMemoryInfo, PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS,
     PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2,
@@ -19,12 +27,24 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_EXPAND_SZ,
     REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
 };
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::System::RemoteDesktop::{
+    WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
+};
+use windows::Win32::System::Threading::{
+    CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME,
     QUNS_RUNNING_D3D_FULL_SCREEN,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
+    GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowThreadProcessId, PostMessageW,
+    PostQuitMessage, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow,
+    TranslateMessage, GWLP_USERDATA, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
+    PBT_APMSUSPEND, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_NCDESTROY, WM_POWERBROADCAST,
+    WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcessMemory {
@@ -33,21 +53,34 @@ pub struct ProcessMemory {
     pub working_set_bytes: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessMemoryStatus {
+    Ok(ProcessMemory),
+    AccessDenied,
+    Exited,
+}
+
 struct ProcessHandle(HANDLE);
 
 impl ProcessHandle {
-    fn open_limited(pid: u32) -> Option<Self> {
+    fn open_limited(pid: u32) -> Result<Self, ProcessMemoryStatus> {
         if pid == 0 {
-            return None;
+            return Err(ProcessMemoryStatus::AccessDenied);
         }
         // SAFETY: `OpenProcess` is called with least-privilege `PROCESS_QUERY_LIMITED_INFORMATION`
         // and no inheritance. Any non-error return yields a valid handle owned by `ProcessHandle`
         // until `Drop`.
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
-        if handle.is_invalid() {
-            return None;
+        match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+            Ok(handle) if !handle.is_invalid() => Ok(Self(handle)),
+            Ok(_) => Err(ProcessMemoryStatus::AccessDenied),
+            Err(err) => {
+                if err.code() == ERROR_INVALID_PARAMETER.to_hresult() {
+                    Err(ProcessMemoryStatus::Exited)
+                } else {
+                    Err(ProcessMemoryStatus::AccessDenied)
+                }
+            }
         }
-        Some(Self(handle))
     }
 }
 
@@ -98,8 +131,11 @@ pub fn read_system_memory() -> Result<SystemMemory, PlatformError> {
     })
 }
 
-pub fn read_process_memory(pid: u32) -> Option<ProcessMemory> {
-    let handle = ProcessHandle::open_limited(pid)?;
+pub fn read_process_memory_status(pid: u32) -> ProcessMemoryStatus {
+    let handle = match ProcessHandle::open_limited(pid) {
+        Ok(handle) => handle,
+        Err(status) => return status,
+    };
 
     let mut ex2 = PROCESS_MEMORY_COUNTERS_EX2 {
         cb: struct_size_u32::<PROCESS_MEMORY_COUNTERS_EX2>(),
@@ -118,7 +154,7 @@ pub fn read_process_memory(pid: u32) -> Option<ProcessMemory> {
     .is_ok();
 
     if ex2_ok {
-        return Some(ProcessMemory {
+        return ProcessMemoryStatus::Ok(ProcessMemory {
             commit_bytes: to_u64(ex2.PrivateUsage),
             private_ws_bytes: to_u64(ex2.PrivateWorkingSetSize),
             working_set_bytes: to_u64(ex2.WorkingSetSize),
@@ -130,20 +166,32 @@ pub fn read_process_memory(pid: u32) -> Option<ProcessMemory> {
         ..Default::default()
     };
     // SAFETY: `handle.0` is valid and `ex` has `cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>()`.
-    unsafe {
+    let ex_ok = unsafe {
         GetProcessMemoryInfo(
             handle.0,
             (&mut ex as *mut PROCESS_MEMORY_COUNTERS_EX).cast::<PROCESS_MEMORY_COUNTERS>(),
             ex.cb,
         )
     }
-    .ok()?;
+    .is_ok();
 
-    Some(ProcessMemory {
-        commit_bytes: to_u64(ex.PrivateUsage),
-        private_ws_bytes: to_u64(ex.WorkingSetSize),
-        working_set_bytes: to_u64(ex.WorkingSetSize),
-    })
+    if ex_ok {
+        ProcessMemoryStatus::Ok(ProcessMemory {
+            commit_bytes: to_u64(ex.PrivateUsage),
+            private_ws_bytes: to_u64(ex.WorkingSetSize),
+            working_set_bytes: to_u64(ex.WorkingSetSize),
+        })
+    } else {
+        ProcessMemoryStatus::AccessDenied
+    }
+}
+
+#[cfg(test)]
+pub fn read_process_memory(pid: u32) -> Option<ProcessMemory> {
+    match read_process_memory_status(pid) {
+        ProcessMemoryStatus::Ok(mem) => Some(mem),
+        ProcessMemoryStatus::AccessDenied | ProcessMemoryStatus::Exited => None,
+    }
 }
 
 pub fn foreground_pid() -> Option<u32> {
@@ -273,8 +321,11 @@ pub fn read_exe_publisher(exe_path: &str) -> Option<String> {
     .ok()?;
 
     let mut candidates = query_version_translations(&block);
-    candidates.push((0x0409, 0x04B0));
-    candidates.push((0x0409, 0x04E4));
+    for fallback in [(0x0409, 0x04B0), (0x0409, 0x04E4)] {
+        if !candidates.contains(&fallback) {
+            candidates.push(fallback);
+        }
+    }
 
     for (lang, codepage) in candidates {
         if let Some(company) = query_company_name(&block, lang, codepage) {
@@ -287,6 +338,325 @@ pub fn read_exe_publisher(exe_path: &str) -> Option<String> {
 
 const AUTOSTART_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const AUTOSTART_VALUE_NAME: &str = "Tidemark";
+const MSIX_STARTUP_TASK_ID: &str = "TidemarkStartupTask";
+
+pub struct SingleInstanceGuard(HANDLE);
+
+impl SingleInstanceGuard {
+    pub fn acquire(name: &str) -> Result<Option<Self>, PlatformError> {
+        let wide_name = wide_z(name);
+        // SAFETY: `wide_name` is NUL-terminated UTF-16 and `CreateMutexW` returns either an
+        // owned handle (possibly pre-existing) or an error. We immediately inspect `GetLastError`.
+        let handle = unsafe { CreateMutexW(None, false, PCWSTR::from_raw(wide_name.as_ptr())) }
+            .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+        if handle.is_invalid() {
+            return Err(PlatformError::SystemMetrics(
+                "CreateMutexW returned an invalid handle".to_string(),
+            ));
+        }
+        // SAFETY: `GetLastError` reads the calling thread's last-error code set by `CreateMutexW`.
+        let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        if already_exists {
+            // SAFETY: `handle` is open and not returned to the caller, so we close it immediately.
+            let _ = unsafe { CloseHandle(handle) };
+            return Ok(None);
+        }
+        Ok(Some(Self(handle)))
+    }
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: `self.0` is an open mutex handle owned exclusively by this guard.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+pub fn focus_existing_window(title: &str) -> bool {
+    let wide_title = wide_z(title);
+    // SAFETY: `wide_title` is a valid NUL-terminated UTF-16 string.
+    let Ok(hwnd) = (unsafe { FindWindowW(None, PCWSTR::from_raw(wide_title.as_ptr())) }) else {
+        return false;
+    };
+    if hwnd.is_invalid() {
+        return false;
+    }
+    // SAFETY: `hwnd` is a non-null top-level window returned by `FindWindowW`.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+        let _ = SetForegroundWindow(hwnd);
+    }
+    true
+}
+
+#[derive(Default)]
+struct PowerSessionShared {
+    suspended: AtomicBool,
+    locked: AtomicBool,
+    warmup_drops: AtomicU8,
+}
+
+#[derive(Clone)]
+pub struct PowerSessionHandle {
+    shared: Arc<PowerSessionShared>,
+}
+
+impl PowerSessionHandle {
+    pub fn is_suspended_or_locked(&self) -> bool {
+        self.shared.suspended.load(Ordering::Acquire) || self.shared.locked.load(Ordering::Acquire)
+    }
+
+    pub fn consume_warmup_drop(&self) -> bool {
+        self.shared
+            .warmup_drops
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |val| {
+                val.checked_sub(1)
+            })
+            .is_ok()
+    }
+}
+
+pub struct PowerSessionMonitor {
+    shared: Arc<PowerSessionShared>,
+    hwnd_raw: isize,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl PowerSessionMonitor {
+    pub fn start() -> Result<Self, PlatformError> {
+        let shared = Arc::new(PowerSessionShared::default());
+        let thread_shared = Arc::clone(&shared);
+        let (tx, rx) = mpsc::sync_channel::<Result<isize, String>>(1);
+
+        let handle = thread::Builder::new()
+            .name("tidemark-power-events".to_string())
+            .spawn(move || {
+                let class_name = wide_z("TidemarkPowerSessionMonitorClass");
+                // SAFETY: `GetModuleHandleW(None)` retrieves the current executable HINSTANCE.
+                let Ok(hinstance) = (unsafe { GetModuleHandleW(None) }) else {
+                    let _ = tx.send(Err("GetModuleHandleW failed".to_string()));
+                    return;
+                };
+
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(power_wnd_proc),
+                    hInstance: hinstance.into(),
+                    lpszClassName: PCWSTR::from_raw(class_name.as_ptr()),
+                    ..Default::default()
+                };
+                // SAFETY: `wc` references a valid window proc and NUL-terminated UTF-16 class name.
+                unsafe {
+                    let _ = RegisterClassW(&wc);
+                }
+
+                // A hidden top-level zero-size `WS_OVERLAPPED` window is required because
+                // `HWND_MESSAGE` message-only windows do not receive `WM_POWERBROADCAST`.
+                // SAFETY: Valid class name, zero bounds, hidden top-level window owned by this thread.
+                let Ok(hwnd) = (unsafe {
+                    CreateWindowExW(
+                        Default::default(),
+                        PCWSTR::from_raw(class_name.as_ptr()),
+                        PCWSTR::null(),
+                        WS_OVERLAPPED,
+                        0,
+                        0,
+                        0,
+                        0,
+                        None,
+                        None,
+                        Some(hinstance.into()),
+                        None,
+                    )
+                }) else {
+                    let _ = tx.send(Err("CreateWindowExW failed".to_string()));
+                    return;
+                };
+
+                let shared_ptr = Arc::into_raw(thread_shared) as isize;
+                // SAFETY: `hwnd` was just created on this thread and stores a valid leaked `Arc` raw pointer
+                // reclaimed in `WM_NCDESTROY`.
+                unsafe {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, shared_ptr);
+                    let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+                }
+
+                let _ = tx.send(Ok(hwnd.0 as isize));
+
+                let mut msg = MSG::default();
+                // SAFETY: `GetMessageW` drains this thread's message queue until `PostQuitMessage(0)`.
+                while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+                    // SAFETY: `msg` was populated by `GetMessageW`.
+                    unsafe {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+            })
+            .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+
+        let hwnd_raw = rx
+            .recv()
+            .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?
+            .map_err(PlatformError::SystemMetrics)?;
+
+        Ok(Self {
+            shared,
+            hwnd_raw,
+            thread: Some(handle),
+        })
+    }
+
+    pub fn handle(&self) -> PowerSessionHandle {
+        PowerSessionHandle {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+}
+
+impl Drop for PowerSessionMonitor {
+    fn drop(&mut self) {
+        if self.hwnd_raw != 0 {
+            let hwnd = HWND(self.hwnd_raw as *mut c_void);
+            // SAFETY: `hwnd_raw` is the live monitor window handle posted `WM_CLOSE` to exit cleanly.
+            let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+unsafe extern "system" fn power_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: `GWLP_USERDATA` holds either 0 or an `Arc<PowerSessionShared>` raw pointer
+    // stored after `CreateWindowExW` and reclaimed only once in `WM_NCDESTROY`.
+    let shared_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const PowerSessionShared;
+
+    match msg {
+        WM_POWERBROADCAST => {
+            if !shared_ptr.is_null() {
+                // SAFETY: `shared_ptr` remains valid until `WM_NCDESTROY`.
+                let shared = unsafe { &*shared_ptr };
+                match u32::try_from(wparam.0).unwrap_or(u32::MAX) {
+                    PBT_APMSUSPEND => {
+                        shared.suspended.store(true, Ordering::Release);
+                    }
+                    PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
+                        shared.suspended.store(false, Ordering::Release);
+                        shared.warmup_drops.store(2, Ordering::Release);
+                    }
+                    _ => {}
+                }
+            }
+            LRESULT(1)
+        }
+        WM_WTSSESSION_CHANGE => {
+            if !shared_ptr.is_null() {
+                // SAFETY: `shared_ptr` remains valid until `WM_NCDESTROY`.
+                let shared = unsafe { &*shared_ptr };
+                match u32::try_from(wparam.0).unwrap_or(u32::MAX) {
+                    WTS_SESSION_LOCK => {
+                        shared.locked.store(true, Ordering::Release);
+                    }
+                    WTS_SESSION_UNLOCK => {
+                        shared.locked.store(false, Ordering::Release);
+                        shared.warmup_drops.store(2, Ordering::Release);
+                    }
+                    _ => {}
+                }
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            // SAFETY: `hwnd` is owned by this thread's message loop.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            // SAFETY: Unregister matching the registration done on creation and quit the loop.
+            unsafe {
+                let _ = WTSUnRegisterSessionNotification(hwnd);
+                PostQuitMessage(0);
+            }
+            LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            if !shared_ptr.is_null() {
+                // SAFETY: Reclaims the single leaked `Arc::into_raw` reference on final destruction.
+                unsafe {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    drop(Arc::from_raw(shared_ptr));
+                }
+            }
+            // SAFETY: Standard window destruction forwarding.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        // SAFETY: Unhandled messages are forwarded to `DefWindowProcW`.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+pub fn is_packaged_msix() -> bool {
+    let mut len: u32 = 0;
+    // SAFETY: Passing `None` buffer with `len = 0` queries whether current process has package identity.
+    let status = unsafe { GetCurrentPackageFullName(&mut len, None) };
+    status != APPMODEL_ERROR_NO_PACKAGE
+        && (status == ERROR_INSUFFICIENT_BUFFER || status == ERROR_SUCCESS)
+}
+
+fn set_packaged_autostart(enabled: bool) -> Result<(), PlatformError> {
+    let task_id = HSTRING::from(MSIX_STARTUP_TASK_ID);
+    let task = StartupTask::GetAsync(&task_id)
+        .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?
+        .join()
+        .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+
+    if enabled {
+        let state = task
+            .RequestEnableAsync()
+            .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?
+            .join()
+            .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+        match state {
+            StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy => Ok(()),
+            StartupTaskState::DisabledByUser => Err(PlatformError::SystemMetrics(
+                "Startup is disabled by user in Windows Startup Apps settings".to_string(),
+            )),
+            StartupTaskState::DisabledByPolicy => Err(PlatformError::SystemMetrics(
+                "Startup is disabled by Windows group policy".to_string(),
+            )),
+            _ => Err(PlatformError::SystemMetrics(
+                "Windows did not enable the startup task".to_string(),
+            )),
+        }
+    } else {
+        task.Disable()
+            .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+        Ok(())
+    }
+}
+
+fn is_packaged_autostart_enabled() -> Result<bool, PlatformError> {
+    let task_id = HSTRING::from(MSIX_STARTUP_TASK_ID);
+    let task = StartupTask::GetAsync(&task_id)
+        .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?
+        .join()
+        .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+    let state = task
+        .State()
+        .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+    Ok(matches!(
+        state,
+        StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy
+    ))
+}
 
 struct RegKeyHandle(HKEY);
 
@@ -394,6 +764,10 @@ fn is_autostart_reg_value(value_type: REG_VALUE_TYPE, bytes: &[u8]) -> bool {
 }
 
 pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), PlatformError> {
+    if is_packaged_msix() {
+        return set_packaged_autostart(enabled);
+    }
+
     let value_name = wide_z(AUTOSTART_VALUE_NAME);
     if enabled {
         let exe_trimmed = exe_path.to_string_lossy();
@@ -443,6 +817,10 @@ pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), PlatformError
 }
 
 pub fn is_autostart_enabled() -> Result<bool, PlatformError> {
+    if is_packaged_msix() {
+        return is_packaged_autostart_enabled();
+    }
+
     let Some(key) = RegKeyHandle::open_hkcu_run(KEY_QUERY_VALUE)? else {
         return Ok(false);
     };
@@ -450,27 +828,11 @@ pub fn is_autostart_enabled() -> Result<bool, PlatformError> {
     let mut value_type = REG_VALUE_TYPE::default();
     let mut buf = vec![0u8; 1024];
     let mut buf_len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+    let mut status = ERROR_MORE_DATA;
 
-    // SAFETY: `key.0` is an open HKCU Run key with `KEY_QUERY_VALUE`, `value_name` is
-    // NUL-terminated UTF-16, and `buf` provides `buf_len` writable bytes.
-    let mut status: WIN32_ERROR = unsafe {
-        RegQueryValueExW(
-            key.0,
-            PCWSTR::from_raw(value_name.as_ptr()),
-            None,
-            Some(&mut value_type),
-            Some(buf.as_mut_ptr()),
-            Some(&mut buf_len),
-        )
-    };
-
-    if status == ERROR_MORE_DATA {
-        let needed = usize::try_from(buf_len).unwrap_or(0);
-        if needed == 0 || needed > 65_536 {
-            return Ok(false);
-        }
-        buf.resize(needed, 0);
-        // SAFETY: `buf` has been resized to the exact `buf_len` bytes reported by Windows.
+    for _ in 0..3 {
+        // SAFETY: `key.0` is an open HKCU Run key with `KEY_QUERY_VALUE`, `value_name` is
+        // NUL-terminated UTF-16, and `buf` provides `buf_len` writable bytes.
         status = unsafe {
             RegQueryValueExW(
                 key.0,
@@ -481,6 +843,14 @@ pub fn is_autostart_enabled() -> Result<bool, PlatformError> {
                 Some(&mut buf_len),
             )
         };
+        if status != ERROR_MORE_DATA {
+            break;
+        }
+        let needed = usize::try_from(buf_len).unwrap_or(0);
+        if needed == 0 || needed > 65_536 {
+            return Ok(false);
+        }
+        buf.resize(needed, 0);
     }
 
     if status == ERROR_FILE_NOT_FOUND {

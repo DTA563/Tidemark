@@ -648,7 +648,10 @@ impl Store {
         tx.commit().map_err(query_err)
     }
 
-    pub fn get_snooze_for_app(&self, app_key: &str) -> Result<Option<(i64, SnoozeMode)>, StoreError> {
+    pub fn get_snooze_for_app(
+        &self,
+        app_key: &str,
+    ) -> Result<Option<(i64, SnoozeMode)>, StoreError> {
         let mut stmt = self
             .conn
             .prepare_cached(

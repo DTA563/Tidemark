@@ -5,7 +5,7 @@ mod engine;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -27,24 +27,56 @@ const MAX_CRASH_MESSAGE_LEN: usize = 512;
 const TRAY_ID: &str = "tidemark-tray";
 const TRAY_ICON_HEALTHY_PNG: &[u8] = include_bytes!("../icons/tray-healthy.png");
 const TRAY_ICON_ALERT_PNG: &[u8] = include_bytes!("../icons/tray-alert.png");
+const SINGLE_INSTANCE_MUTEX_NAME: &str = r"Local\Tidemark.SingleInstance.v1";
 
-fn tray_tooltip_for_alert(has_leak_alert: bool) -> &'static str {
-    if has_leak_alert {
-        "Tidemark — Memory leak detected"
-    } else {
-        "Tidemark"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum TrayVisualMode {
+    Healthy = 0,
+    HighMemory = 1,
+    LeakAlert = 2,
+}
+
+impl TrayVisualMode {
+    fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::HighMemory,
+            2 => Self::LeakAlert,
+            _ => Self::Healthy,
+        }
+    }
+
+    fn is_lit(self) -> bool {
+        self != Self::Healthy
     }
 }
 
-fn set_tray_alert_visual(app: &AppHandle, has_leak_alert: bool) {
+fn tray_tooltip_for_mode(mode: TrayVisualMode) -> &'static str {
+    match mode {
+        TrayVisualMode::LeakAlert => "Tidemark — Memory leak detected",
+        TrayVisualMode::HighMemory => "Tidemark — High memory usage",
+        TrayVisualMode::Healthy => "Tidemark",
+    }
+}
+
+#[cfg(test)]
+fn tray_tooltip_for_alert(has_leak_alert: bool) -> &'static str {
+    tray_tooltip_for_mode(if has_leak_alert {
+        TrayVisualMode::LeakAlert
+    } else {
+        TrayVisualMode::Healthy
+    })
+}
+
+fn set_tray_visual_mode(app: &AppHandle, mode: TrayVisualMode) {
     if let Some(tray_state) = app.try_state::<TrayState>() {
-        let previous = tray_state.alert_lit.swap(has_leak_alert, Ordering::AcqRel);
-        if previous == has_leak_alert {
+        let previous = tray_state.visual_mode.swap(mode as u8, Ordering::AcqRel);
+        if TrayVisualMode::from_u8(previous) == mode {
             return;
         }
     }
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let icon_bytes = if has_leak_alert {
+        let icon_bytes = if mode.is_lit() {
             TRAY_ICON_ALERT_PNG
         } else {
             TRAY_ICON_HEALTHY_PNG
@@ -52,7 +84,7 @@ fn set_tray_alert_visual(app: &AppHandle, has_leak_alert: bool) {
         if let Ok(icon) = tauri::image::Image::from_bytes(icon_bytes) {
             let _ = tray.set_icon(Some(icon));
         }
-        let _ = tray.set_tooltip(Some(tray_tooltip_for_alert(has_leak_alert)));
+        let _ = tray.set_tooltip(Some(tray_tooltip_for_mode(mode)));
     }
 }
 
@@ -61,7 +93,18 @@ fn sync_tray_alert_from_engine(app: &AppHandle, engine: &Engine) {
         .list_alerts()
         .map(|alerts| !alerts.is_empty())
         .unwrap_or(false);
-    set_tray_alert_visual(app, has_alerts);
+    let mode = if has_alerts {
+        TrayVisualMode::LeakAlert
+    } else if engine
+        .pulse(1)
+        .map(|pulse| pulse.level == PulseLevel::Attention)
+        .unwrap_or(false)
+    {
+        TrayVisualMode::HighMemory
+    } else {
+        TrayVisualMode::Healthy
+    };
+    set_tray_visual_mode(app, mode);
 }
 
 struct DeferredTauriEventSink {
@@ -104,7 +147,18 @@ impl EventSink for DeferredTauriEventSink {
         let Some(app) = self.handle() else {
             return;
         };
-        set_tray_alert_visual(&app, pulse.level == PulseLevel::Attention);
+        let has_leak_alerts = app
+            .try_state::<Engine>()
+            .and_then(|engine| engine.list_alerts().ok())
+            .is_some_and(|alerts| !alerts.is_empty());
+        let mode = if has_leak_alerts {
+            TrayVisualMode::LeakAlert
+        } else if pulse.level == PulseLevel::Attention {
+            TrayVisualMode::HighMemory
+        } else {
+            TrayVisualMode::Healthy
+        };
+        set_tray_visual_mode(&app, mode);
         self.emit_if_main_visible(&app, "pulse", pulse);
     }
 
@@ -112,14 +166,25 @@ impl EventSink for DeferredTauriEventSink {
         let Some(app) = self.handle() else {
             return;
         };
-        set_tray_alert_visual(&app, true);
+        set_tray_visual_mode(&app, TrayVisualMode::LeakAlert);
         self.emit_if_main_visible(&app, "alert", alert);
+    }
+
+    fn emit_paused(&self, paused: bool) {
+        let Some(app) = self.handle() else {
+            return;
+        };
+        if let Some(tray) = app.try_state::<TrayState>() {
+            let label = if paused { "Resume" } else { "Pause 1 h" };
+            let _ = tray.pause_item.set_text(label);
+        }
+        let _ = app.emit("paused", paused);
     }
 }
 
 struct TrayState {
     pause_item: MenuItem<tauri::Wry>,
-    alert_lit: AtomicBool,
+    visual_mode: AtomicU8,
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -140,19 +205,10 @@ where
         .any(|arg| arg.as_ref() == "--minimized")
 }
 
-fn sync_autostart(enabled: bool) {
-    match std::env::current_exe() {
-        Ok(exe_path) => {
-            if let Err(err) = ra_platform::set_autostart(enabled, &exe_path) {
-                eprintln!("Tidemark warning: failed to sync Windows autostart setting: {err}");
-            }
-        }
-        Err(err) => {
-            eprintln!(
-                "Tidemark warning: failed to resolve current executable for autostart: {err}"
-            );
-        }
-    }
+fn sync_autostart(enabled: bool) -> Result<(), String> {
+    let exe_path = std::env::current_exe()
+        .map_err(|err| format!("Failed to locate Tidemark executable for startup: {err}"))?;
+    ra_platform::set_autostart(enabled, &exe_path).map_err(|err| err.to_string())
 }
 
 fn current_unix_secs() -> i64 {
@@ -494,9 +550,15 @@ fn get_settings(state: tauri::State<'_, Engine>) -> Result<AppSettings, String> 
 #[tauri::command]
 fn set_settings(state: tauri::State<'_, Engine>, settings: AppSettings) -> Result<(), String> {
     validate_settings(&settings)?;
+    let previous = state.get_settings()?;
     let start_with_windows = settings.start_with_windows;
     state.set_settings(settings)?;
-    sync_autostart(start_with_windows);
+    if previous.start_with_windows != start_with_windows {
+        if let Err(err) = sync_autostart(start_with_windows) {
+            let _ = state.set_settings(previous);
+            return Err(err);
+        }
+    }
     Ok(())
 }
 
@@ -508,7 +570,9 @@ fn export_csv(state: tauri::State<'_, Engine>) -> Result<String, String> {
 #[tauri::command]
 fn wipe_data(app: AppHandle, state: tauri::State<'_, Engine>) -> Result<(), String> {
     state.wipe_data()?;
+    let _ = sync_autostart(false);
     sync_tray_alert_from_engine(&app, state.inner());
+    let _ = app.emit("paused", state.is_paused().unwrap_or(false));
     Ok(())
 }
 
@@ -519,6 +583,22 @@ fn set_paused(app: AppHandle, state: tauri::State<'_, Engine>, paused: bool) -> 
         let label = if paused { "Resume" } else { "Pause 1 h" };
         let _ = tray.pause_item.set_text(label);
     }
+    let _ = app.emit("paused", paused);
+    Ok(())
+}
+
+#[tauri::command]
+fn pause_for_minutes(
+    app: AppHandle,
+    state: tauri::State<'_, Engine>,
+    minutes: u32,
+) -> Result<(), String> {
+    let validated = validate_snooze_minutes(minutes)?;
+    state.pause_for(Duration::from_secs(u64::from(validated).saturating_mul(60)))?;
+    if let Some(tray) = app.try_state::<TrayState>() {
+        let _ = tray.pause_item.set_text("Resume");
+    }
+    let _ = app.emit("paused", true);
     Ok(())
 }
 
@@ -529,6 +609,19 @@ fn is_paused(state: tauri::State<'_, Engine>) -> Result<bool, String> {
 
 fn main() {
     install_crash_log_hook(resolve_crash_log_path());
+    let _single_instance =
+        match ra_platform::SingleInstanceGuard::acquire(SINGLE_INSTANCE_MUTEX_NAME) {
+            Ok(Some(guard)) => Some(guard),
+            Ok(None) => {
+                let _ = ra_platform::focus_existing_window("Tidemark");
+                return;
+            }
+            Err(err) => {
+                eprintln!("Tidemark warning: single-instance lock unavailable: {err}");
+                None
+            }
+        };
+
     let start_minimized = has_minimized_flag(std::env::args());
 
     let db_path = resolve_db_path();
@@ -540,6 +633,15 @@ fn main() {
             std::process::exit(1);
         }
     };
+
+    if let (Ok(actual_autostart), Ok(mut settings)) =
+        (ra_platform::is_autostart_enabled(), engine.get_settings())
+    {
+        if settings.start_with_windows != actual_autostart {
+            settings.start_with_windows = actual_autostart;
+            let _ = engine.set_settings(settings);
+        }
+    }
 
     let setup_sink = Arc::clone(&event_sink);
     let app = tauri::Builder::default()
@@ -555,11 +657,11 @@ fn main() {
 
             app.manage(TrayState {
                 pause_item: pause_item.clone(),
-                alert_lit: AtomicBool::new(false),
+                visual_mode: AtomicU8::new(TrayVisualMode::Healthy as u8),
             });
 
             let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
-                .tooltip(tray_tooltip_for_alert(false))
+                .tooltip(tray_tooltip_for_mode(TrayVisualMode::Healthy))
                 .menu(&menu)
                 .show_menu_on_left_click(false);
             if let Ok(icon) = tauri::image::Image::from_bytes(TRAY_ICON_HEALTHY_PNG) {
@@ -578,13 +680,20 @@ fn main() {
                             if currently_paused {
                                 if engine.set_paused(false).is_ok() {
                                     let _ = pause_item_for_menu.set_text("Pause 1 h");
+                                    let _ = app.emit("paused", false);
                                 }
                             } else if engine.pause_for(Duration::from_secs(3_600)).is_ok() {
                                 let _ = pause_item_for_menu.set_text("Resume");
+                                let _ = app.emit("paused", true);
                             }
                         }
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        if let Some(engine) = app.try_state::<Engine>() {
+                            engine.shutdown();
+                        }
+                        app.exit(0);
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -629,6 +738,7 @@ fn main() {
             export_csv,
             wipe_data,
             set_paused,
+            pause_for_minutes,
             is_paused
         ])
         .run(tauri::generate_context!());
@@ -861,6 +971,7 @@ mod tests {
     struct RecordingSink {
         pulses: Mutex<Vec<Pulse>>,
         alerts: Mutex<Vec<LeakAlert>>,
+        paused: Mutex<Vec<bool>>,
     }
 
     impl RecordingSink {
@@ -868,6 +979,7 @@ mod tests {
             Self {
                 pulses: Mutex::new(Vec::new()),
                 alerts: Mutex::new(Vec::new()),
+                paused: Mutex::new(Vec::new()),
             }
         }
     }
@@ -882,6 +994,12 @@ mod tests {
         fn emit_alert(&self, alert: &LeakAlert) {
             if let Ok(mut guard) = self.alerts.lock() {
                 guard.push(alert.clone());
+            }
+        }
+
+        fn emit_paused(&self, paused: bool) {
+            if let Ok(mut guard) = self.paused.lock() {
+                guard.push(paused);
             }
         }
     }
@@ -1074,5 +1192,107 @@ mod tests {
             tray_tooltip_for_alert(true),
             "Tidemark — Memory leak detected"
         );
+        assert_eq!(
+            tray_tooltip_for_mode(TrayVisualMode::HighMemory),
+            "Tidemark — High memory usage"
+        );
+    }
+
+    struct RecoveringSequenceSource {
+        tick: Arc<Mutex<i64>>,
+        recovering: Arc<Mutex<bool>>,
+    }
+
+    impl ProcessSource for RecoveringSequenceSource {
+        fn sample(&mut self) -> Result<SystemSnapshot, PlatformError> {
+            let mut guard = self.tick.lock().expect("tick mutex");
+            let current = *guard;
+            *guard += 1;
+            let recovering = *self.recovering.lock().expect("recovering mutex");
+
+            let mb = 1024 * 1024_u64;
+            let commit = if recovering {
+                120 * mb
+            } else {
+                (100_u64.saturating_add((current as u64) * 10)).saturating_mul(mb)
+            };
+            Ok(SystemSnapshot {
+                ts_unix_s: 1_760_000_000 + current * 300,
+                system: SystemMemory {
+                    phys_total: 16_000 * mb,
+                    phys_avail: 8_000 * mb,
+                    commit_total: commit,
+                    commit_limit: 24_000 * mb,
+                    high_water_commit: commit,
+                },
+                processes: if recovering && current > 30 {
+                    Vec::new()
+                } else {
+                    vec![ProcessSample {
+                        pid: 100,
+                        name: "leaky_demo.exe".to_string(),
+                        exe_path: Some(r"C:\Apps\leaky_demo.exe".to_string()),
+                        publisher: Some("Demo Inc.".to_string()),
+                        commit_bytes: commit,
+                        private_ws_bytes: (commit * 9) / 10,
+                        is_foreground: false,
+                        access: AccessLevel::Full,
+                    }]
+                },
+            })
+        }
+    }
+
+    #[test]
+    fn engine_auto_resolves_alerts_when_app_exits_and_emits_paused_expiry() {
+        let temp = TempDbDir::new("auto_resolve");
+        let tick = Arc::new(Mutex::new(0));
+        let recovering = Arc::new(Mutex::new(false));
+        let sink = Arc::new(RecordingSink::new());
+
+        let engine = Engine::start_with_source_and_sink(
+            RecoveringSequenceSource {
+                tick: Arc::clone(&tick),
+                recovering: Arc::clone(&recovering),
+            },
+            &temp.path,
+            Duration::from_millis(5),
+            4,
+            sink.clone(),
+        )
+        .expect("engine should start");
+
+        let mut raised = false;
+        for _ in 0..50 {
+            thread::sleep(Duration::from_millis(15));
+            if !engine.list_alerts().expect("alerts").is_empty() {
+                raised = true;
+                break;
+            }
+        }
+        assert!(raised, "expected initial alert to fire");
+
+        *recovering.lock().expect("recovering lock") = true;
+        *tick.lock().expect("tick lock") = 35;
+
+        let mut cleared = false;
+        for _ in 0..50 {
+            thread::sleep(Duration::from_millis(15));
+            if engine.list_alerts().expect("alerts").is_empty() {
+                cleared = true;
+                break;
+            }
+        }
+        assert!(cleared, "expected alert to auto-resolve after app exits");
+
+        engine
+            .pause_for(Duration::from_millis(5))
+            .expect("short pause");
+        thread::sleep(Duration::from_millis(30));
+        assert!(
+            sink.paused.lock().expect("paused events").contains(&false),
+            "expected timed pause expiry to emit paused=false"
+        );
+        engine.shutdown();
     }
 }

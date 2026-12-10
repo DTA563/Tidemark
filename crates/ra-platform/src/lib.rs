@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 #[cfg(not(windows))]
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,7 +13,10 @@ use sysinfo::{MemoryRefreshKind, ProcessRefreshKind, ProcessesToUpdate, System, 
 mod win32;
 
 #[cfg(windows)]
-pub use win32::{format_autostart_command, is_autostart_enabled, set_autostart};
+pub use win32::{
+    focus_existing_window, format_autostart_command, is_autostart_enabled, is_packaged_msix,
+    set_autostart, PowerSessionHandle, PowerSessionMonitor, SingleInstanceGuard,
+};
 
 #[cfg(not(windows))]
 pub fn format_autostart_command(exe_path: &Path) -> String {
@@ -38,6 +41,55 @@ pub fn is_autostart_enabled() -> Result<bool, PlatformError> {
     Ok(false)
 }
 
+#[cfg(not(windows))]
+pub fn is_packaged_msix() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn focus_existing_window(_title: &str) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub struct SingleInstanceGuard;
+
+#[cfg(not(windows))]
+impl SingleInstanceGuard {
+    pub fn acquire(_name: &str) -> Result<Option<Self>, PlatformError> {
+        Ok(Some(Self))
+    }
+}
+
+#[cfg(not(windows))]
+#[derive(Clone, Default)]
+pub struct PowerSessionHandle;
+
+#[cfg(not(windows))]
+impl PowerSessionHandle {
+    pub fn is_suspended_or_locked(&self) -> bool {
+        false
+    }
+
+    pub fn consume_warmup_drop(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(not(windows))]
+pub struct PowerSessionMonitor;
+
+#[cfg(not(windows))]
+impl PowerSessionMonitor {
+    pub fn start() -> Result<Self, PlatformError> {
+        Ok(Self)
+    }
+
+    pub fn handle(&self) -> PowerSessionHandle {
+        PowerSessionHandle
+    }
+}
+
 const MAX_PUBLISHER_CACHE_ENTRIES: usize = 2048;
 
 pub fn is_quiet_or_fullscreen() -> bool {
@@ -54,6 +106,7 @@ pub fn is_quiet_or_fullscreen() -> bool {
 pub struct WindowsProcessSource {
     sys: System,
     publisher_cache: HashMap<String, Option<String>>,
+    publisher_order: VecDeque<String>,
 }
 
 impl WindowsProcessSource {
@@ -62,6 +115,7 @@ impl WindowsProcessSource {
         Ok(Self {
             sys,
             publisher_cache: HashMap::new(),
+            publisher_order: VecDeque::new(),
         })
     }
 
@@ -77,10 +131,13 @@ impl WindowsProcessSource {
         let resolved: Option<String> = None;
 
         if self.publisher_cache.len() >= MAX_PUBLISHER_CACHE_ENTRIES {
-            self.publisher_cache.clear();
+            if let Some(oldest) = self.publisher_order.pop_front() {
+                self.publisher_cache.remove(&oldest);
+            }
         }
-        self.publisher_cache
-            .insert(path.to_string(), resolved.clone());
+        let key = path.to_string();
+        self.publisher_order.push_back(key.clone());
+        self.publisher_cache.insert(key, resolved.clone());
         resolved
     }
 
@@ -119,7 +176,7 @@ impl ProcessSource for WindowsProcessSource {
             true,
             ProcessRefreshKind::nothing()
                 .with_memory()
-                .with_exe(UpdateKind::OnlyIfNotSet),
+                .with_exe(UpdateKind::Always),
         );
 
         let ts_unix_s = SystemTime::now()
@@ -154,20 +211,19 @@ impl ProcessSource for WindowsProcessSource {
         let mut processes = Vec::with_capacity(raw_entries.len());
         for (pid, name, exe_path, fallback_mem) in raw_entries {
             #[cfg(windows)]
-            let exact = win32::read_process_memory(pid);
+            let (commit_bytes, private_ws_bytes, access) =
+                match win32::read_process_memory_status(pid) {
+                    win32::ProcessMemoryStatus::Ok(mem) => {
+                        (mem.commit_bytes, mem.private_ws_bytes, AccessLevel::Full)
+                    }
+                    win32::ProcessMemoryStatus::AccessDenied => {
+                        (fallback_mem, fallback_mem, AccessLevel::Limited)
+                    }
+                    win32::ProcessMemoryStatus::Exited => continue,
+                };
             #[cfg(not(windows))]
-            let exact: Option<()> = None;
-
-            #[cfg(windows)]
-            let (commit_bytes, private_ws_bytes, access) = match exact {
-                Some(mem) => (mem.commit_bytes, mem.private_ws_bytes, AccessLevel::Full),
-                None => (fallback_mem, fallback_mem, AccessLevel::Limited),
-            };
-            #[cfg(not(windows))]
-            let (commit_bytes, private_ws_bytes, access) = {
-                let _ = exact;
-                (fallback_mem, fallback_mem, AccessLevel::Limited)
-            };
+            let (commit_bytes, private_ws_bytes, access) =
+                (fallback_mem, fallback_mem, AccessLevel::Limited);
 
             let publisher = self.resolve_publisher(exe_path.as_deref());
 
@@ -241,5 +297,25 @@ mod tests {
             }
             Err(other) => panic!("unexpected error variant: {other}"),
         }
+    }
+
+    #[test]
+    fn single_instance_guard_and_power_monitor_work_cleanly() {
+        let name = format!(r"Local\Tidemark.TestMutex.{}", std::process::id());
+        let first = SingleInstanceGuard::acquire(&name)
+            .expect("first acquire should succeed")
+            .expect("first mutex owner");
+        let second = SingleInstanceGuard::acquire(&name).expect("second acquire should not error");
+        assert!(
+            second.is_none(),
+            "second concurrent acquire must yield None"
+        );
+        drop(first);
+
+        let monitor = PowerSessionMonitor::start().expect("power/session monitor should start");
+        let handle = monitor.handle();
+        assert!(!handle.is_suspended_or_locked());
+        assert!(!handle.consume_warmup_drop());
+        drop(monitor);
     }
 }

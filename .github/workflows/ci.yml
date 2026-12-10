@@ -29,6 +29,9 @@ jobs:
       - name: Generate TypeScript IPC bindings
         run: cargo test -p ra-core
 
+      - name: Verify committed TypeScript IPC bindings are up to date
+        run: git diff --exit-code ui/src/bindings
+
       - name: Install UI dependencies
         run: npm --prefix ui ci --ignore-scripts
 
