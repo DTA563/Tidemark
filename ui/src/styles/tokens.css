@@ -139,4 +139,14 @@ body {
   [role="radio"] {
     border: 1px solid ButtonText;
   }
+
+  .toggle-thumb {
+    background: ButtonText !important;
+    border-color: ButtonText !important;
+  }
+
+  svg path,
+  svg line {
+    forced-color-adjust: auto;
+  }
 }

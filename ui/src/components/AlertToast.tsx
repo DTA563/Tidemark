@@ -46,14 +46,14 @@ export function AlertToast({
       className="glass-popover fixed right-5 bottom-5 z-40 w-[min(380px,calc(100vw-2.5rem))] p-4"
     >
       <div className="flex items-start justify-between gap-3">
-        <div className="flex items-start gap-2.5">
+        <div className="flex min-w-0 flex-1 items-start gap-2.5">
           <AlertTriangle
             className="mt-0.5 h-4 w-4 shrink-0"
             style={{ color: "var(--alert)" }}
             aria-hidden="true"
           />
-          <div>
-            <p className="text-sm font-semibold" style={{ color: "var(--text-1)" }}>
+          <div className="min-w-0 flex-1">
+            <p className="break-words text-sm font-semibold" style={{ color: "var(--text-1)" }}>
               {name} keeps growing
             </p>
             <p className="mt-0.5 text-xs" style={{ color: "var(--text-2)" }}>

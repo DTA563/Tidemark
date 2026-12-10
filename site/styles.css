@@ -145,10 +145,6 @@ a:hover {
   flex-shrink: 0;
 }
 
-.mark-frame {
-  stroke: var(--line-hi);
-}
-
 .mark-hwm {
   stroke: var(--warn);
 }
@@ -445,6 +441,16 @@ a:hover {
 .section {
   padding-block: 2.75rem;
   border-top: 1px solid var(--line);
+}
+
+.section[id] {
+  scroll-margin-top: 96px;
+}
+
+@media (max-width: 720px) {
+  .section[id] {
+    scroll-margin-top: 140px;
+  }
 }
 
 .section-header {

@@ -94,7 +94,9 @@ describe("mock IPC parity", () => {
     expect(await isPaused()).toBe(false);
 
     const csv = await exportCsv();
-    expect(csv).toContain("timestamp,scope,app_name");
+    expect(csv).toContain("kind,ts,ts_unix_s,app_key,app_name,procs");
+    expect(csv).toContain("system,");
+    expect(csv).toContain("app,");
 
     await wipeData();
     const afterWipe = await getPulse();
@@ -221,6 +223,46 @@ describe("Deep-water instrument UI", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: /Tray flyout preview/i })).not.toBeInTheDocument();
+    });
+  });
+
+  it("restores focus on close, moves Segmented focus with Arrow keys, and commits retention draft", async () => {
+    setQuery("?mockAlert=1&skipOnboarding=1");
+    render(createElement(App));
+
+    // Arrow key moves focus cleanly inside Segmented radiogroup.
+    const radio1h = await screen.findByRole("radio", { name: "1h" });
+    const radio6h = screen.getByRole("radio", { name: "6h" });
+    radio1h.focus();
+    fireEvent.keyDown(radio1h, { key: "ArrowRight" });
+    expect(radio6h).toHaveAttribute("aria-checked", "true");
+    expect(document.activeElement).toBe(radio6h);
+
+    // TrayFlyout restores focus back to its trigger button on Esc.
+    const trayBtn = screen.getByRole("button", { name: /Tray preview/i });
+    trayBtn.focus();
+    fireEvent.click(trayBtn);
+    await screen.findByRole("dialog", { name: /Tray flyout preview/i });
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(trayBtn);
+    });
+
+    // Settings retention input allows Backspace clearing and commits on blur, and Ignored badge shows "Ignored".
+    fireEvent.click(screen.getAllByRole("button", { name: "Ignore" })[0]);
+    await waitFor(() => {
+      expect(screen.queryByRole("complementary", { name: "Memory advice" })).not.toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    await screen.findByText("Ignored");
+
+    const retentionInput = screen.getByLabelText(/History length \(days\)/i) as HTMLInputElement;
+    fireEvent.change(retentionInput, { target: { value: "" } });
+    expect(retentionInput.value).toBe("");
+    fireEvent.change(retentionInput, { target: { value: "21" } });
+    fireEvent.blur(retentionInput);
+    await waitFor(async () => {
+      expect((await getSettings()).retentionDays).toBe(21);
     });
   });
 });

@@ -28,10 +28,12 @@ import {
   isPaused,
   listAlerts,
   listSnoozes,
+  pauseFor,
   setPaused as setPausedIpc,
   setSettings as setSettingsIpc,
   snoozeApp,
   subscribeAlert,
+  subscribePaused,
   subscribePulse,
   wipeData,
 } from "./lib/ipc";
@@ -48,7 +50,7 @@ export default function App() {
   const [selectedAppKey, setSelectedAppKey] = useState<string | null>(null);
   const [pulse, setPulse] = useState<Pulse | null>(null);
   const [alerts, setAlerts] = useState<LeakAlert[]>([]);
-  const [dismissedToastId, setDismissedToastId] = useState<string | null>(null);
+  const [dismissedToastIds, setDismissedToastIds] = useState<Set<string>>(() => new Set());
   const [snoozes, setSnoozes] = useState<SnoozedApp[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [paused, setPaused] = useState(false);
@@ -89,11 +91,22 @@ export default function App() {
     void loadSnapshot();
     void loadSettingsAndSnoozes();
     const timer = window.setInterval(() => {
+      if (document.visibilityState === "hidden") {
+        return;
+      }
       void loadSnapshot();
     }, POLL_INTERVAL_MS);
 
+    const handleVisibilityRefresh = () => {
+      if (document.visibilityState === "visible") {
+        void loadSnapshot();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityRefresh);
+
     let unsubPulse: (() => void) | undefined;
     let unsubAlert: (() => void) | undefined;
+    let unsubPaused: (() => void) | undefined;
     let mounted = true;
 
     void subscribePulse((nextPulse) => {
@@ -113,18 +126,34 @@ export default function App() {
           const withoutDup = prev.filter((item) => item.id !== newAlert.id);
           return [newAlert, ...withoutDup];
         });
-        setDismissedToastId(null);
+        setDismissedToastIds((prev) => {
+          if (!prev.has(newAlert.id)) return prev;
+          const next = new Set(prev);
+          next.delete(newAlert.id);
+          return next;
+        });
       }
     }).then((unsub) => {
       if (mounted) unsubAlert = unsub;
       else unsub();
     });
 
+    void subscribePaused((nextPaused) => {
+      if (mounted) {
+        setPaused(nextPaused);
+      }
+    }).then((unsub) => {
+      if (mounted) unsubPaused = unsub;
+      else unsub();
+    });
+
     return () => {
       mounted = false;
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", handleVisibilityRefresh);
       unsubPulse?.();
       unsubAlert?.();
+      unsubPaused?.();
     };
   }, [loadSnapshot, loadSettingsAndSnoozes]);
 
@@ -153,10 +182,25 @@ export default function App() {
     };
   }, []);
 
-  const updateSettings = useCallback(async (next: AppSettings) => {
-    setSettings(next);
-    await setSettingsIpc(next);
-  }, []);
+  const updateSettings = useCallback(
+    async (next: AppSettings) => {
+      const previous = settings;
+      setSettings(next);
+      try {
+        await setSettingsIpc(next);
+        setError(null);
+      } catch (err) {
+        setSettings(previous);
+        setError(
+          err instanceof Error && err.message
+            ? err.message
+            : "Couldn't save your settings just now.",
+        );
+        throw err;
+      }
+    },
+    [settings],
+  );
 
   const handleCompleteOnboarding = useCallback(
     async (startWithWindows: boolean) => {
@@ -178,10 +222,33 @@ export default function App() {
   );
 
   const handleTogglePause = useCallback(async () => {
+    const previous = paused;
     const next = !paused;
     setPaused(next);
-    await setPausedIpc(next);
-    await loadSnapshot();
+    try {
+      await setPausedIpc(next);
+      await loadSnapshot();
+    } catch {
+      setPaused(previous);
+      setError("Couldn't update monitoring state right now.");
+    }
+  }, [paused, loadSnapshot]);
+
+  const handlePauseOneHourFromTray = useCallback(async () => {
+    const previous = paused;
+    const next = !paused;
+    setPaused(next);
+    try {
+      if (next) {
+        await pauseFor(60);
+      } else {
+        await setPausedIpc(false);
+      }
+      await loadSnapshot();
+    } catch {
+      setPaused(previous);
+      setError("Couldn't update monitoring state right now.");
+    }
   }, [paused, loadSnapshot]);
 
   const handleInspectApp = useCallback((appKey: string) => {
@@ -195,8 +262,8 @@ export default function App() {
     setView("detail");
   }, []);
 
-  const handleSnooze = useCallback(
-    async (appKey: string) => {
+  const handleSnooze = useCallback(async (appKey: string) => {
+    try {
       await snoozeApp(appKey, SNOOZE_24H_MINUTES);
       const [nextAlerts, nextSnoozes, nextPulse] = await Promise.all([
         listAlerts(),
@@ -206,39 +273,65 @@ export default function App() {
       setAlerts(nextAlerts);
       setSnoozes(nextSnoozes);
       setPulse(nextPulse);
-    },
-    [],
-  );
+      setError(null);
+    } catch (err) {
+      setError("Couldn't snooze alerts for that app right now.");
+      throw err;
+    }
+  }, []);
 
   const handleIgnore = useCallback(async (appKey: string) => {
-    await ignoreApp(appKey);
-    const [nextAlerts, nextSnoozes, nextPulse] = await Promise.all([
-      listAlerts(),
-      listSnoozes(),
-      getPulse(50),
-    ]);
-    setAlerts(nextAlerts);
-    setSnoozes(nextSnoozes);
-    setPulse(nextPulse);
+    try {
+      await ignoreApp(appKey);
+      const [nextAlerts, nextSnoozes, nextPulse] = await Promise.all([
+        listAlerts(),
+        listSnoozes(),
+        getPulse(50),
+      ]);
+      setAlerts(nextAlerts);
+      setSnoozes(nextSnoozes);
+      setPulse(nextPulse);
+      setError(null);
+    } catch (err) {
+      setError("Couldn't ignore that app right now.");
+      throw err;
+    }
   }, []);
 
   const handleClearSnooze = useCallback(async (appKey: string) => {
-    await clearSnooze(appKey);
-    const [nextAlerts, nextSnoozes, nextPulse] = await Promise.all([
-      listAlerts(),
-      listSnoozes(),
-      getPulse(50),
-    ]);
-    setAlerts(nextAlerts);
-    setSnoozes(nextSnoozes);
-    setPulse(nextPulse);
+    try {
+      await clearSnooze(appKey);
+      const [nextAlerts, nextSnoozes, nextPulse] = await Promise.all([
+        listAlerts(),
+        listSnoozes(),
+        getPulse(50),
+      ]);
+      setAlerts(nextAlerts);
+      setSnoozes(nextSnoozes);
+      setPulse(nextPulse);
+      setError(null);
+    } catch {
+      setError("Couldn't remove that rule right now.");
+    }
   }, []);
 
   const handleWipeData = useCallback(async () => {
-    await wipeData();
-    await loadSnapshot();
-    const nextSnoozes = await listSnoozes();
-    setSnoozes(nextSnoozes);
+    try {
+      await wipeData();
+      setDismissedToastIds(new Set());
+      await loadSnapshot();
+      const [nextSnoozes, nextSettings] = await Promise.all([listSnoozes(), getSettings()]);
+      setSnoozes(nextSnoozes);
+      setSettings((prev) =>
+        prev?.onboardingCompleted && !nextSettings.onboardingCompleted
+          ? { ...nextSettings, onboardingCompleted: true }
+          : nextSettings,
+      );
+      setError(null);
+    } catch (err) {
+      setError("Couldn't wipe local history right now.");
+      throw err;
+    }
   }, [loadSnapshot]);
 
   const apps = pulse?.top ?? [];
@@ -250,18 +343,24 @@ export default function App() {
     return apps.find((item) => item.key === selectedAppKey) ?? null;
   }, [apps, selectedAppKey]);
 
+  useEffect(() => {
+    if (view === "detail" && selectedAppKey && pulse && !selectedApp) {
+      setView("home");
+      setSelectedAppKey(null);
+    }
+  }, [view, selectedAppKey, pulse, selectedApp]);
+
   const selectedAlert = useMemo(() => {
     if (!selectedAppKey) return undefined;
     return alerts.find((item) => item.appKey === selectedAppKey);
   }, [alerts, selectedAppKey]);
 
   const activeToastAlert = useMemo(() => {
-    const first = alerts[0] ?? null;
-    if (!first || first.id === dismissedToastId || view === "detail") {
+    if (view === "detail") {
       return null;
     }
-    return first;
-  }, [alerts, dismissedToastId, view]);
+    return alerts.find((item) => !dismissedToastIds.has(item.id)) ?? null;
+  }, [alerts, dismissedToastIds, view]);
 
   const onboardingOpen = settings !== null && !settings.onboardingCompleted;
   const hasLeakAlert = pulse?.level === "attention" || alerts.length > 0;
@@ -355,6 +454,7 @@ export default function App() {
           <main className="flex min-w-0 flex-1 flex-col gap-5">
           {view === "detail" && selectedApp ? (
             <AppDetailView
+              key={selectedApp.key}
               app={selectedApp}
               alert={selectedAlert}
               onBack={() => setView("home")}
@@ -409,9 +509,15 @@ export default function App() {
                       type="button"
                       aria-pressed={expertMode}
                       onClick={() => {
-                        if (settings) {
-                          void updateSettings({ ...settings, expertMode: !expertMode });
-                        }
+                        const base: AppSettings = settings ?? {
+                          onboardingCompleted: true,
+                          startWithWindows: false,
+                          reduceTransparency: false,
+                          expertMode: false,
+                          sensitivity: "balanced",
+                          retentionDays: 14,
+                        };
+                        void updateSettings({ ...base, expertMode: !expertMode }).catch(() => {});
                       }}
                       className="surface-solid instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 px-3 py-1 text-xs font-medium hover:border-[var(--line-hi)]"
                       style={{
@@ -490,8 +596,8 @@ export default function App() {
               alerts={alerts}
               apps={apps}
               onInspect={handleInspectApp}
-              onSnooze={(key) => void handleSnooze(key)}
-              onIgnore={(key) => void handleIgnore(key)}
+              onSnooze={(key) => void handleSnooze(key).catch(() => {})}
+              onIgnore={(key) => void handleIgnore(key).catch(() => {})}
             />
           ) : null}
         </div>
@@ -501,9 +607,17 @@ export default function App() {
         alert={activeToastAlert}
         apps={apps}
         onInspect={handleInspectApp}
-        onSnooze={(key) => void handleSnooze(key)}
-        onIgnore={(key) => void handleIgnore(key)}
-        onDismiss={() => setDismissedToastId(activeToastAlert?.id ?? null)}
+        onSnooze={(key) => void handleSnooze(key).catch(() => {})}
+        onIgnore={(key) => void handleIgnore(key).catch(() => {})}
+        onDismiss={() => {
+          if (activeToastAlert) {
+            setDismissedToastIds((prev) => {
+              const next = new Set(prev);
+              next.add(activeToastAlert.id);
+              return next;
+            });
+          }
+        }}
       />
 
       <TrayFlyout
@@ -515,7 +629,7 @@ export default function App() {
           setView("home");
           setTrayOpen(false);
         }}
-        onTogglePause={() => void handleTogglePause()}
+        onTogglePause={() => void handlePauseOneHourFromTray()}
       />
 
       <OnboardingModal open={onboardingOpen} onComplete={handleCompleteOnboarding} />

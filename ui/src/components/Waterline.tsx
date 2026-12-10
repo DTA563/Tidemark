@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Waves } from "lucide-react";
 import type { HistoryRange, SystemHistory } from "../bindings";
 import { formatBytes, formatTimeLabel } from "../lib/format";
@@ -24,10 +24,15 @@ export function Waterline({ highWaterCommit = 0, refreshToken }: WaterlineProps)
   const [history, setHistory] = useState<SystemHistory | null>(null);
   const [loading, setLoading] = useState(true);
   const gradientId = useId();
+  const prevRangeRef = useRef<WaterlineRange>(range);
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
+    const rangeChanged = prevRangeRef.current !== range;
+    prevRangeRef.current = range;
+    if (history === null || rangeChanged) {
+      setLoading(true);
+    }
     void getSystemHistory(range)
       .then((res) => {
         if (active) {
@@ -167,7 +172,7 @@ export function Waterline({ highWaterCommit = 0, refreshToken }: WaterlineProps)
               height="148"
               role="img"
               aria-label={`System memory waterline over ${range}. ${analysis.summary}`}
-              className="block h-[148px] w-full overflow-visible"
+              className="block h-[148px] w-full overflow-hidden"
             >
               <defs>
                 <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">

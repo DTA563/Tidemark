@@ -188,10 +188,15 @@ const BASE_APPS: AppGroup[] = [
 ];
 
 function getActiveMockAlerts(): LeakAlert[] {
-  if (!getUrlFlag("mockAlert") || mockState.wiped) {
+  if (!getUrlFlag("mockAlert") || mockState.wiped || mockState.paused) {
     return [];
   }
-  const hiddenKeys = new Set(mockState.snoozes.map((entry) => entry.appKey));
+  const now = Date.now();
+  const hiddenKeys = new Set(
+    mockState.snoozes
+      .filter((entry) => entry.mode === "ignored" || !entry.untilTs || Date.parse(entry.untilTs) > now)
+      .map((entry) => entry.appKey),
+  );
   if (hiddenKeys.has(MOCK_SLACK_KEY)) {
     return [];
   }
@@ -442,13 +447,17 @@ export async function setSettings(settings: AppSettings): Promise<void> {
 export async function exportCsv(): Promise<string> {
   if (isMockMode()) {
     const history = createMockSystemHistory("24h");
-    const header = "timestamp,scope,app_name,commit_bytes,private_ws_bytes,phys_avail_bytes";
+    const header =
+      "kind,ts,ts_unix_s,app_key,app_name,procs,commit_bytes,private_ws_bytes,commit_total,commit_limit,phys_total,phys_avail";
     const sysRows = history.points.map(
-      (pt) => `${pt.ts},system,System,${pt.commitTotal},0,${pt.physAvail}`,
+      (pt) =>
+        `system,${pt.ts},${pt.tsUnixS},,,,,,${Math.round(pt.commitTotal)},${Math.round(pt.commitLimit)},${Math.round(pt.physTotal)},${Math.round(pt.physAvail)}`,
     );
+    const nowS = Math.floor(Date.now() / 1000);
+    const nowIso = new Date(nowS * 1000).toISOString();
     const appRows = BASE_APPS.map(
       (app) =>
-        `${new Date().toISOString()},app,${app.name},${Math.round(app.commitBytes)},${Math.round(app.privateWsBytes)},0`,
+        `app,${nowIso},${nowS},${app.key},${app.name},${app.procCount},${Math.round(app.commitBytes)},${Math.round(app.privateWsBytes)},,,,`,
     );
     return [header, ...sysRows, ...appRows].join("\n");
   }
@@ -472,11 +481,32 @@ export async function setPaused(paused: boolean): Promise<void> {
   return invoke<void>("set_paused", { paused });
 }
 
+export async function pauseFor(minutes: number): Promise<void> {
+  if (isMockMode()) {
+    mockState.paused = true;
+    return;
+  }
+  return invoke<void>("pause_for_minutes", { minutes });
+}
+
 export async function isPaused(): Promise<boolean> {
   if (isMockMode()) {
     return mockState.paused;
   }
   return invoke<boolean>("is_paused");
+}
+
+export async function subscribePaused(onPaused: (paused: boolean) => void): Promise<() => void> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  try {
+    return await listen<boolean>("paused", (event) => {
+      onPaused(Boolean(event.payload));
+    });
+  } catch {
+    return () => {};
+  }
 }
 
 export async function subscribePulse(onPulse: (pulse: Pulse) => void): Promise<() => void> {

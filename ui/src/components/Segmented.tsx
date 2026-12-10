@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from "react";
+import { useRef, type KeyboardEvent } from "react";
 
 export interface SegmentedOption<T extends string> {
   value: T;
@@ -20,6 +20,8 @@ export function Segmented<T extends string>({
   onChange,
   disabled = false,
 }: SegmentedProps<T>) {
+  const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     if (disabled) return;
     let nextIndex = -1;
@@ -31,6 +33,7 @@ export function Segmented<T extends string>({
     if (nextIndex >= 0) {
       event.preventDefault();
       onChange(options[nextIndex].value);
+      buttonRefs.current[nextIndex]?.focus();
     }
   };
 
@@ -49,9 +52,13 @@ export function Segmented<T extends string>({
         return (
           <button
             key={opt.value}
+            ref={(el) => {
+              buttonRefs.current[idx] = el;
+            }}
             type="button"
             role="radio"
             aria-checked={selected}
+            tabIndex={selected ? 0 : -1}
             disabled={disabled}
             onClick={() => onChange(opt.value)}
             onKeyDown={(e) => handleKeyDown(e, idx)}

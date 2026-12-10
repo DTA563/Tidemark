@@ -48,9 +48,10 @@ export function Toggle({
         <span className="sr-only">{checked ? "Enabled" : "Disabled"}</span>
         <span
           aria-hidden="true"
-          className="instrument-transition inline-block h-5 w-5 rounded-full"
+          className="toggle-thumb instrument-transition inline-block h-5 w-5 rounded-full border-2"
           style={{
             backgroundColor: checked ? "var(--text-1)" : "var(--text-2)",
+            borderColor: checked ? "var(--ink-0)" : "transparent",
             transform: checked ? "translateX(24px)" : "translateX(0px)",
           }}
         />

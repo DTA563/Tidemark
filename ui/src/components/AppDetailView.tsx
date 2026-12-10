@@ -164,6 +164,8 @@ export function AppDetailView({
     try {
       await onSnooze(app.key, app.name);
       setActionMessage(`Okay, I'll stay quiet about ${app.name} for 24 h.`);
+    } catch {
+      setActionMessage(`Could not snooze alerts for ${app.name} right now.`);
     } finally {
       setBusy(false);
     }
@@ -174,6 +176,8 @@ export function AppDetailView({
     try {
       await onIgnore(app.key, app.name);
       setActionMessage(`Got it — ${app.name} is now ignored and won't trigger alerts.`);
+    } catch {
+      setActionMessage(`Could not ignore ${app.name} right now.`);
     } finally {
       setBusy(false);
     }
@@ -194,8 +198,8 @@ export function AppDetailView({
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Back</span>
           </button>
-          <div>
-            <h1 className="text-xl font-semibold tracking-tight" style={{ color: "var(--text-1)" }}>
+          <div className="min-w-0">
+            <h1 className="break-words text-xl font-semibold tracking-tight" style={{ color: "var(--text-1)" }}>
               {app.name}
             </h1>
             <p className="tabular-nums text-xs" style={{ color: "var(--text-2)" }}>
@@ -257,7 +261,7 @@ export function AppDetailView({
                 viewBox="0 0 620 160"
                 role="img"
                 aria-label={chart.summary}
-                className="h-[160px] w-full overflow-visible"
+                className="h-[160px] w-full overflow-hidden"
               >
                 <line x1="12" y1="80" x2="608" y2="80" stroke="var(--line)" strokeWidth="1" />
                 <line x1="12" y1="144" x2="608" y2="144" stroke="var(--line)" strokeWidth="1" />

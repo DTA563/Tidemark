@@ -68,7 +68,7 @@ export function PulseSentence({
   const physUsed = pulse ? Math.max(0, pulse.system.physTotal - pulse.system.physAvail) : 0;
 
   return (
-    <section className="glass p-6" aria-label="Memory status summary" aria-live="polite">
+    <section className="glass p-6" aria-label="Memory status summary">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <span
           className="surface-solid inline-flex items-center gap-2 px-3 py-1 text-xs font-medium"
@@ -94,12 +94,14 @@ export function PulseSentence({
         </div>
       </div>
 
-      <h1
-        className="mt-4 text-[28px] leading-[1.18] font-semibold tracking-tight sm:text-[36px]"
-        style={{ color: "var(--text-1)" }}
-      >
-        {pulse ? pulse.sentence : pulseCopy("learning")}
-      </h1>
+      <div aria-live="polite" aria-atomic="true">
+        <h1
+          className="mt-4 text-[28px] leading-[1.18] font-semibold tracking-tight sm:text-[36px]"
+          style={{ color: "var(--text-1)" }}
+        >
+          {pulse ? pulse.sentence : pulseCopy("learning")}
+        </h1>
+      </div>
 
       <p className="mt-2 text-sm" style={{ color: "var(--text-2)" }}>
         Reads process names and memory only. Never closes anything by itself. No account, no

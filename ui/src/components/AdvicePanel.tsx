@@ -43,8 +43,8 @@ export function AdvicePanel({
               className="surface-solid flex flex-col gap-3 p-4"
               style={{ borderColor: "var(--line-hi)" }}
             >
-              <div>
-                <p className="text-sm font-semibold" style={{ color: "var(--text-1)" }}>
+              <div className="min-w-0">
+                <p className="break-words text-sm font-semibold" style={{ color: "var(--text-1)" }}>
                   {name} keeps growing in the background
                 </p>
                 <p className="mt-1 text-xs" style={{ color: "var(--text-2)" }}>

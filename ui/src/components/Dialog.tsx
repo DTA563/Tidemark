@@ -18,8 +18,23 @@ export function Dialog({
 }: DialogProps) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      previousFocusRef.current = document.activeElement as HTMLElement | null;
+    } else if (!open && wasOpenRef.current) {
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && prev.isConnected && prev !== document.body) {
+        window.setTimeout(() => prev.focus(), 0);
+      }
+    }
+    wasOpenRef.current = open;
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -64,7 +79,7 @@ export function Dialog({
     window.addEventListener("keydown", handleKeyDown, true);
     const focusTimer = window.setTimeout(() => {
       const target = panelRef.current?.querySelector<HTMLElement>(
-        "button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex='-1'])",
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
       );
       target?.focus();
     }, 0);

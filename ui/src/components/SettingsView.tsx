@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
+import { useEffect, useState } from "react";
 import { Download, ShieldCheck, Trash2 } from "lucide-react";
 import type { AppSettings, Sensitivity, SnoozedApp } from "../bindings";
-import { exportCsv } from "../lib/ipc";
+import { exportCsv, isTauriRuntime } from "../lib/ipc";
 import { Dialog } from "./Dialog";
 import { EmptyState } from "./EmptyState";
 import { Segmented, type SegmentedOption } from "./Segmented";
@@ -31,17 +32,69 @@ export function SettingsView({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [appVersion, setAppVersion] = useState("v0.1.0");
+  const [retentionDraft, setRetentionDraft] = useState(String(settings.retentionDays));
+
+  useEffect(() => {
+    setRetentionDraft(String(settings.retentionDays));
+  }, [settings.retentionDays]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    void getVersion()
+      .then((ver) => {
+        if (active && ver) {
+          setAppVersion(ver.startsWith("v") ? ver : `v${ver}`);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const patchSettings = async (patch: Partial<AppSettings>) => {
     const next = { ...settings, ...patch };
-    await onUpdateSettings(next);
+    try {
+      await onUpdateSettings(next);
+    } catch (err) {
+      setStatusMessage(
+        err instanceof Error && err.message
+          ? err.message
+          : "Could not save that setting right now.",
+      );
+    }
+  };
+
+  const commitRetentionDraft = (rawValue: string) => {
+    const parsed = Number.parseInt(rawValue, 10);
+    if (Number.isNaN(parsed)) {
+      setRetentionDraft(String(settings.retentionDays));
+      return;
+    }
+    const clamped = Math.min(90, Math.max(1, parsed));
+    setRetentionDraft(String(clamped));
+    if (clamped !== settings.retentionDays) {
+      void patchSettings({ retentionDays: clamped });
+    }
   };
 
   const handleRetentionChange = (rawValue: string) => {
+    setRetentionDraft(rawValue);
+    if (rawValue.trim() === "") {
+      return;
+    }
     const parsed = Number.parseInt(rawValue, 10);
-    if (Number.isNaN(parsed)) return;
-    const clamped = Math.min(90, Math.max(1, parsed));
-    void patchSettings({ retentionDays: clamped });
+    if (Number.isNaN(parsed)) {
+      return;
+    }
+    if (parsed > 90) {
+      setRetentionDraft("90");
+      if (settings.retentionDays !== 90) {
+        void patchSettings({ retentionDays: 90 });
+      }
+    }
   };
 
   const handleExportCsv = async () => {
@@ -71,6 +124,8 @@ export function SettingsView({
       await onWipeData();
       setConfirmOpen(false);
       setStatusMessage("All local memory history and alert preferences have been deleted.");
+    } catch {
+      setStatusMessage("Could not delete local data right now.");
     } finally {
       setBusy(false);
     }
@@ -166,8 +221,8 @@ export function SettingsView({
                     className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5"
                     style={{ backgroundColor: "var(--ink-1)", borderColor: "var(--line)" }}
                   >
-                    <div>
-                      <p className="text-sm font-medium" style={{ color: "var(--text-1)" }}>
+                    <div className="min-w-0 flex-1">
+                      <p className="break-words text-sm font-medium" style={{ color: "var(--text-1)" }}>
                         {entry.appName}
                       </p>
                       <p className="text-xs" style={{ color: "var(--text-3)" }}>
@@ -214,8 +269,14 @@ export function SettingsView({
             type="number"
             min={1}
             max={90}
-            value={settings.retentionDays}
+            value={retentionDraft}
             onChange={(e) => handleRetentionChange(e.target.value)}
+            onBlur={(e) => commitRetentionDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                commitRetentionDraft(e.currentTarget.value);
+              }
+            }}
             className="tabular-nums min-h-[36px] w-24 rounded-xl border px-3 py-1.5 text-sm font-medium"
             style={{
               backgroundColor: "var(--ink-1)",
@@ -261,7 +322,7 @@ export function SettingsView({
               Version
             </dt>
             <dd className="tabular-nums mt-0.5 font-medium" style={{ color: "var(--text-1)" }}>
-              v0.1.0
+              {appVersion}
             </dd>
           </div>
           <div>
