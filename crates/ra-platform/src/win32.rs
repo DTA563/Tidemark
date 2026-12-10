@@ -410,12 +410,19 @@ impl PowerSessionHandle {
     }
 
     pub fn consume_warmup_drop(&self) -> bool {
-        self.shared
-            .warmup_drops
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |val| {
-                val.checked_sub(1)
-            })
-            .is_ok()
+        let mut current = self.shared.warmup_drops.load(Ordering::Acquire);
+        while let Some(next) = current.checked_sub(1) {
+            match self.shared.warmup_drops.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+        false
     }
 }
 
