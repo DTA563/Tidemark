@@ -69,7 +69,7 @@ export function OnboardingModal({ open, onComplete }: OnboardingModalProps) {
             type="button"
             disabled={saving}
             onClick={() => void finish()}
-            className="instrument-transition inline-flex min-h-[36px] cursor-pointer items-center justify-center rounded-xl px-5 py-2 text-sm font-semibold disabled:opacity-50"
+            className="btn-tactile instrument-transition inline-flex min-h-[36px] cursor-pointer items-center justify-center rounded-xl px-5 py-2 text-sm font-semibold disabled:opacity-50"
             style={{ backgroundColor: "var(--tide)", color: "var(--ink-0)" }}
           >
             Get started

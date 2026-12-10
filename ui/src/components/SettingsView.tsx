@@ -236,7 +236,7 @@ export function SettingsView({
                     <button
                       type="button"
                       onClick={() => void onClearSnooze(entry.appKey)}
-                      className="surface-solid instrument-transition min-h-[32px] cursor-pointer px-3 py-1 text-xs font-medium hover:border-[var(--line-hi)]"
+                      className="btn-tactile surface-solid instrument-transition min-h-[32px] cursor-pointer px-3 py-1 text-xs font-medium hover:border-[var(--line-hi)]"
                       style={{ color: "var(--text-1)" }}
                     >
                       Remove
@@ -291,7 +291,7 @@ export function SettingsView({
             type="button"
             disabled={busy}
             onClick={() => void handleExportCsv()}
-            className="surface-solid instrument-transition inline-flex min-h-[36px] cursor-pointer items-center gap-2 px-4 py-2 text-xs font-medium hover:border-[var(--line-hi)] disabled:opacity-50"
+            className="btn-tactile surface-solid instrument-transition inline-flex min-h-[36px] cursor-pointer items-center gap-2 px-4 py-2 text-xs font-medium hover:border-[var(--line-hi)] disabled:opacity-50"
             style={{ color: "var(--text-1)" }}
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
@@ -302,7 +302,7 @@ export function SettingsView({
             type="button"
             disabled={busy}
             onClick={() => setConfirmOpen(true)}
-            className="surface-solid instrument-transition inline-flex min-h-[36px] cursor-pointer items-center gap-2 px-4 py-2 text-xs font-medium hover:border-[var(--alert)] disabled:opacity-50"
+            className="btn-tactile surface-solid instrument-transition inline-flex min-h-[36px] cursor-pointer items-center gap-2 px-4 py-2 text-xs font-medium hover:border-[var(--alert)] disabled:opacity-50"
             style={{ color: "var(--alert)" }}
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -357,7 +357,7 @@ export function SettingsView({
           <button
             type="button"
             onClick={() => setConfirmOpen(false)}
-            className="surface-solid instrument-transition min-h-[36px] cursor-pointer px-4 py-2 text-xs font-medium"
+            className="btn-tactile surface-solid instrument-transition min-h-[36px] cursor-pointer px-4 py-2 text-xs font-medium"
             style={{ color: "var(--text-1)" }}
           >
             Cancel
@@ -366,7 +366,7 @@ export function SettingsView({
             type="button"
             disabled={busy}
             onClick={() => void handleConfirmWipe()}
-            className="instrument-transition min-h-[36px] cursor-pointer rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50"
+            className="btn-tactile instrument-transition min-h-[36px] cursor-pointer rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50"
             style={{ backgroundColor: "var(--alert)", color: "#070b10" }}
           >
             Confirm delete

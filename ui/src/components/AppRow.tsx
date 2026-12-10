@@ -1,10 +1,11 @@
-import { ArrowDownRight, ArrowUpRight, Lock, Minus, Waves } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, ChevronRight, Lock, Minus, Waves } from "lucide-react";
 import type { AppGroup } from "../bindings";
 import { formatBytes } from "../lib/format";
 import { TideSparkline } from "./TideSparkline";
 
 interface AppRowProps {
   app: AppGroup;
+  index?: number;
   expertMode: boolean;
   onSelect: (app: AppGroup) => void;
 }
@@ -23,20 +24,23 @@ function trendMeta(trend: AppGroup["trend"]) {
   }
 }
 
-export function AppRow({ app, expertMode, onSelect }: AppRowProps) {
+export function AppRow({ app, index = 0, expertMode, onSelect }: AppRowProps) {
   const trend = trendMeta(app.trend);
   const TrendIcon = trend.icon;
 
   return (
     <tr
-      className="instrument-transition border-b last:border-b-0 hover:bg-white/[0.03]"
-      style={{ borderColor: "var(--line)" }}
+      className="row-enter instrument-transition border-b last:border-b-0 hover:bg-white/[0.03]"
+      style={{
+        borderColor: "var(--line)",
+        animationDelay: `${Math.min(index * 18, 100)}ms`,
+      }}
     >
       <td className="py-2 pr-4">
         <button
           type="button"
           onClick={() => onSelect(app)}
-          className="instrument-transition flex min-h-[36px] w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1 text-left hover:bg-white/[0.04]"
+          className="group btn-tactile instrument-transition flex min-h-[36px] w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1 text-left hover:bg-white/[0.04]"
         >
           <span className="min-w-0">
             <span className="block truncate font-medium" style={{ color: "var(--text-1)" }}>
@@ -53,6 +57,11 @@ export function AppRow({ app, expertMode, onSelect }: AppRowProps) {
               ) : null}
             </span>
           </span>
+          <ChevronRight
+            aria-hidden="true"
+            className="instrument-transition h-4 w-4 shrink-0 -translate-x-1 opacity-0 group-focus-within:translate-x-0 group-focus-within:opacity-70 group-hover:translate-x-0 group-hover:opacity-70"
+            style={{ color: "var(--text-3)" }}
+          />
         </button>
       </td>
 

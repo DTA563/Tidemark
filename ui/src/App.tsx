@@ -380,7 +380,7 @@ export default function App() {
               type="button"
               onClick={() => setView("home")}
               aria-current={view === "home" || view === "detail" ? "page" : undefined}
-              className="instrument-transition inline-flex min-h-[36px] cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium"
+              className="btn-tactile instrument-transition inline-flex min-h-[36px] cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium"
               style={{
                 backgroundColor: view !== "settings" ? "var(--ink-2)" : "transparent",
                 color: view !== "settings" ? "var(--tide)" : "var(--text-2)",
@@ -398,7 +398,7 @@ export default function App() {
               type="button"
               onClick={() => setView("settings")}
               aria-current={view === "settings" ? "page" : undefined}
-              className="instrument-transition inline-flex min-h-[36px] cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium"
+              className="btn-tactile instrument-transition inline-flex min-h-[36px] cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium"
               style={{
                 backgroundColor: view === "settings" ? "var(--ink-2)" : "transparent",
                 color: view === "settings" ? "var(--tide)" : "var(--text-2)",
@@ -416,7 +416,7 @@ export default function App() {
               type="button"
               onClick={() => setTrayOpen((prev) => !prev)}
               aria-expanded={trayOpen}
-              className="instrument-transition inline-flex min-h-[36px] cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium hover:bg-white/[0.04]"
+              className="btn-tactile instrument-transition inline-flex min-h-[36px] cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium hover:bg-white/[0.04]"
               style={{
                 color: trayOpen ? "var(--tide)" : "var(--text-2)",
                 border: trayOpen ? "1px solid var(--line-hi)" : "1px solid transparent",
@@ -431,7 +431,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => void handleTogglePause()}
-              className="surface-solid instrument-transition inline-flex min-h-[36px] w-full cursor-pointer items-center justify-center gap-2 px-3 py-2 text-xs font-medium hover:border-[var(--line-hi)]"
+              className="btn-tactile surface-solid instrument-transition inline-flex min-h-[36px] w-full cursor-pointer items-center justify-center gap-2 px-3 py-2 text-xs font-medium hover:border-[var(--line-hi)]"
               style={{ color: paused ? "var(--warn)" : "var(--text-1)" }}
             >
               {paused ? (
@@ -452,142 +452,149 @@ export default function App() {
         {/* Wide main instrument canvas + optional right advice rail */}
         <div className="flex min-w-0 flex-1 flex-col gap-5 lg:flex-row">
           <main className="flex min-w-0 flex-1 flex-col gap-5">
-          {view === "detail" && selectedApp ? (
-            <AppDetailView
-              key={selectedApp.key}
-              app={selectedApp}
-              alert={selectedAlert}
-              onBack={() => setView("home")}
-              onSnooze={handleSnooze}
-              onIgnore={handleIgnore}
-            />
-          ) : view === "settings" ? (
-            <SettingsView
-              settings={
-                settings ?? {
-                  onboardingCompleted: true,
-                  startWithWindows: false,
-                  reduceTransparency: false,
-                  expertMode: false,
-                  sensitivity: "balanced",
-                  retentionDays: 14,
-                }
-              }
-              snoozes={snoozes}
-              onUpdateSettings={updateSettings}
-              onClearSnooze={handleClearSnooze}
-              onWipeData={handleWipeData}
-            />
-          ) : (
-            <>
-              <PulseSentence
-                pulse={pulse}
-                loading={loading}
-                paused={paused}
-                error={error}
-                onRefresh={() => void loadSnapshot()}
-              />
+            <div
+              key={view === "detail" && selectedApp ? `detail-${selectedApp.key}` : view}
+              className="view-enter flex flex-col gap-5"
+            >
+              {view === "detail" && selectedApp ? (
+                <AppDetailView
+                  key={selectedApp.key}
+                  app={selectedApp}
+                  alert={selectedAlert}
+                  onBack={() => setView("home")}
+                  onSnooze={handleSnooze}
+                  onIgnore={handleIgnore}
+                />
+              ) : view === "settings" ? (
+                <SettingsView
+                  settings={
+                    settings ?? {
+                      onboardingCompleted: true,
+                      startWithWindows: false,
+                      reduceTransparency: false,
+                      expertMode: false,
+                      sensitivity: "balanced",
+                      retentionDays: 14,
+                    }
+                  }
+                  snoozes={snoozes}
+                  onUpdateSettings={updateSettings}
+                  onClearSnooze={handleClearSnooze}
+                  onWipeData={handleWipeData}
+                />
+              ) : (
+                <>
+                  <PulseSentence
+                    pulse={pulse}
+                    loading={loading}
+                    paused={paused}
+                    error={error}
+                    onRefresh={() => void loadSnapshot()}
+                  />
 
-              <Waterline
-                highWaterCommit={pulse?.system.highWaterCommit ?? 0}
-                refreshToken={pulse?.ts}
-              />
+                  <Waterline
+                    highWaterCommit={pulse?.system.highWaterCommit ?? 0}
+                    refreshToken={pulse?.ts}
+                    paused={paused}
+                  />
 
-              <section className="surface-solid p-5" aria-label="Grouped processes">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-sm font-medium" style={{ color: "var(--text-2)" }}>
-                      Using the most right now
-                    </h2>
-                    <span className="tabular-nums text-xs" style={{ color: "var(--text-3)" }}>
-                      {apps.length} grouped app{apps.length === 1 ? "" : "s"}
-                    </span>
-                  </div>
+                  <section className="surface-solid p-5" aria-label="Grouped processes">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h2 className="text-sm font-medium" style={{ color: "var(--text-2)" }}>
+                          Using the most right now
+                        </h2>
+                        <span className="tabular-nums text-xs" style={{ color: "var(--text-3)" }}>
+                          {apps.length} grouped app{apps.length === 1 ? "" : "s"}
+                        </span>
+                      </div>
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      aria-pressed={expertMode}
-                      onClick={() => {
-                        const base: AppSettings = settings ?? {
-                          onboardingCompleted: true,
-                          startWithWindows: false,
-                          reduceTransparency: false,
-                          expertMode: false,
-                          sensitivity: "balanced",
-                          retentionDays: 14,
-                        };
-                        void updateSettings({ ...base, expertMode: !expertMode }).catch(() => {});
-                      }}
-                      className="surface-solid instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 px-3 py-1 text-xs font-medium hover:border-[var(--line-hi)]"
-                      style={{
-                        color: expertMode ? "var(--tide)" : "var(--text-2)",
-                        backgroundColor: expertMode ? "var(--ink-1)" : "var(--ink-2)",
-                      }}
-                    >
-                      <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{expertMode ? "Expert view" : "Simple view"}</span>
-                    </button>
-
-                    {apps.length > 5 ? (
-                      <button
-                        type="button"
-                        onClick={() => setShowAll((prev) => !prev)}
-                        className="surface-solid instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 px-3 py-1 text-xs font-medium hover:border-[var(--line-hi)]"
-                        style={{ color: "var(--text-1)" }}
-                      >
-                        <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{showAll ? "Show top 5" : `Show all (${apps.length})`}</span>
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-
-                {!loading && apps.length === 0 ? (
-                  <div className="mt-4">
-                    <EmptyState
-                      icon={Layers}
-                      title="No readable apps in this sample"
-                      description="Tidemark will populate this list as soon as process metrics are available."
-                    />
-                  </div>
-                ) : null}
-
-                {apps.length > 0 ? (
-                  <div className="mt-4 overflow-x-auto">
-                    <table className="w-full border-collapse text-left text-sm">
-                      <thead>
-                        <tr
-                          className="border-b text-xs"
-                          style={{ borderColor: "var(--line)", color: "var(--text-3)" }}
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          aria-pressed={expertMode}
+                          onClick={() => {
+                            const base: AppSettings = settings ?? {
+                              onboardingCompleted: true,
+                              startWithWindows: false,
+                              reduceTransparency: false,
+                              expertMode: false,
+                              sensitivity: "balanced",
+                              retentionDays: 14,
+                            };
+                            void updateSettings({ ...base, expertMode: !expertMode }).catch(() => {});
+                          }}
+                          className="btn-tactile surface-solid instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 px-3 py-1 text-xs font-medium hover:border-[var(--line-hi)]"
+                          style={{
+                            color: expertMode ? "var(--tide)" : "var(--text-2)",
+                            backgroundColor: expertMode ? "var(--ink-1)" : "var(--ink-2)",
+                          }}
                         >
-                          <th className="py-2 pr-4 font-medium">App</th>
-                          <th className="py-2 pr-4 font-medium">Trend</th>
-                          {expertMode ? (
-                            <th className="py-2 pr-4 text-right font-medium">Procs</th>
-                          ) : null}
-                          <th className="py-2 pr-4 text-right font-medium">Memory</th>
-                          {expertMode ? (
-                            <th className="py-2 text-right font-medium">Commit</th>
-                          ) : null}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {visibleApps.map((app) => (
-                          <AppRow
-                            key={app.key}
-                            app={app}
-                            expertMode={expertMode}
-                            onSelect={handleSelectRow}
-                          />
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : null}
-              </section>
-            </>
-          )}
+                          <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{expertMode ? "Expert view" : "Simple view"}</span>
+                        </button>
+
+                        {apps.length > 5 ? (
+                          <button
+                            type="button"
+                            onClick={() => setShowAll((prev) => !prev)}
+                            className="btn-tactile surface-solid instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 px-3 py-1 text-xs font-medium hover:border-[var(--line-hi)]"
+                            style={{ color: "var(--text-1)" }}
+                          >
+                            <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{showAll ? "Show top 5" : `Show all (${apps.length})`}</span>
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    {!loading && apps.length === 0 ? (
+                      <div className="mt-4">
+                        <EmptyState
+                          icon={Layers}
+                          title="No readable apps in this sample"
+                          description="Tidemark will populate this list as soon as process metrics are available."
+                        />
+                      </div>
+                    ) : null}
+
+                    {apps.length > 0 ? (
+                      <div className="mt-4 overflow-x-auto">
+                        <table className="w-full border-collapse text-left text-sm">
+                          <thead>
+                            <tr
+                              className="border-b text-xs"
+                              style={{ borderColor: "var(--line)", color: "var(--text-3)" }}
+                            >
+                              <th className="py-2 pr-4 font-medium">App</th>
+                              <th className="py-2 pr-4 font-medium">Trend</th>
+                              {expertMode ? (
+                                <th className="py-2 pr-4 text-right font-medium">Procs</th>
+                              ) : null}
+                              <th className="py-2 pr-4 text-right font-medium">Memory</th>
+                              {expertMode ? (
+                                <th className="py-2 text-right font-medium">Commit</th>
+                              ) : null}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {visibleApps.map((app, idx) => (
+                              <AppRow
+                                key={app.key}
+                                app={app}
+                                index={idx}
+                                expertMode={expertMode}
+                                onSelect={handleSelectRow}
+                              />
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : null}
+                  </section>
+                </>
+              )}
+            </div>
           </main>
 
           {/* Optional right advice rail: rendered ONLY when an alert is active */}

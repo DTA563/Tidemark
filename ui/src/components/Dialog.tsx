@@ -96,7 +96,7 @@ export function Dialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="overlay-backdrop-enter fixed inset-0 z-50 flex items-center justify-center p-4"
       style={{ backgroundColor: "rgba(7, 11, 16, 0.72)" }}
       onClick={(event) => {
         if (event.target === event.currentTarget) {
@@ -109,7 +109,7 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="glass-popover w-full max-w-lg p-6"
+        className="overlay-panel-enter glass-popover w-full max-w-lg p-6"
       >
         <div className="flex items-start justify-between gap-4">
           <h2
@@ -123,7 +123,7 @@ export function Dialog({
             type="button"
             onClick={onClose}
             aria-label={closeLabel}
-            className="instrument-transition inline-flex h-8 min-h-[32px] w-8 min-w-[32px] shrink-0 cursor-pointer items-center justify-center rounded-lg hover:bg-white/10"
+            className="btn-tactile instrument-transition inline-flex h-8 min-h-[32px] w-8 min-w-[32px] shrink-0 cursor-pointer items-center justify-center rounded-lg hover:bg-white/10"
             style={{ color: "var(--text-2)" }}
           >
             <X className="h-4 w-4" aria-hidden="true" />

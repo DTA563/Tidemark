@@ -32,13 +32,22 @@ export function BrandMark({ className = "h-5 w-5", flagged = false }: BrandMarkP
         cx="16"
         cy="16"
         r="13.4"
+        className="instrument-transition"
         fill={flagged ? "#181306" : "#070B10"}
         stroke={flagged ? "#FFE066" : "#2AA89E"}
         strokeWidth={flagged ? "2.4" : "2.1"}
       />
 
       <g clipPath={`url(#${clipId})`}>
-        {flagged ? <circle cx="16" cy="12" r="11" fill={`url(#${glowId})`} /> : null}
+        {flagged ? (
+          <circle
+            cx="16"
+            cy="12"
+            r="11"
+            fill={`url(#${glowId})`}
+            className="brand-alert-glow"
+          />
+        ) : null}
         <line
           x1="16"
           y1="5"
@@ -61,6 +70,7 @@ export function BrandMark({ className = "h-5 w-5", flagged = false }: BrandMarkP
           opacity={flagged ? "1" : "0.85"}
         />
         <polygon
+          className="instrument-transition"
           points={
             flagged
               ? "16,5.4 21.4,10.8 16,16.2 10.6,10.8"

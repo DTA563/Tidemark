@@ -43,7 +43,7 @@ export function AlertToast({
       role="status"
       aria-live="polite"
       aria-label="Memory alert notification"
-      className="glass-popover fixed right-5 bottom-5 z-40 w-[min(380px,calc(100vw-2.5rem))] p-4"
+      className="toast-enter glass-popover fixed right-5 bottom-5 z-40 w-[min(380px,calc(100vw-2.5rem))] p-4"
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 flex-1 items-start gap-2.5">
@@ -67,7 +67,7 @@ export function AlertToast({
           type="button"
           onClick={onDismiss}
           aria-label="Dismiss alert notification"
-          className="instrument-transition inline-flex h-8 min-h-[32px] w-8 min-w-[32px] shrink-0 cursor-pointer items-center justify-center rounded-lg hover:bg-white/10"
+          className="btn-tactile instrument-transition inline-flex h-8 min-h-[32px] w-8 min-w-[32px] shrink-0 cursor-pointer items-center justify-center rounded-lg hover:bg-white/10"
           style={{ color: "var(--text-2)" }}
         >
           <X className="h-4 w-4" aria-hidden="true" />
@@ -78,7 +78,7 @@ export function AlertToast({
         <button
           type="button"
           onClick={() => onInspect(alert.appKey)}
-          className="instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold"
+          className="btn-tactile instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold"
           style={{ backgroundColor: "var(--tide)", color: "var(--ink-0)" }}
         >
           <Eye className="h-3.5 w-3.5" aria-hidden="true" />
@@ -87,7 +87,7 @@ export function AlertToast({
         <button
           type="button"
           onClick={() => onSnooze(alert.appKey)}
-          className="surface-solid instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 px-2.5 py-1 text-xs font-medium hover:border-[var(--line-hi)]"
+          className="btn-tactile surface-solid instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 px-2.5 py-1 text-xs font-medium hover:border-[var(--line-hi)]"
           style={{ color: "var(--text-1)" }}
         >
           <BellOff className="h-3.5 w-3.5" aria-hidden="true" />
@@ -96,7 +96,7 @@ export function AlertToast({
         <button
           type="button"
           onClick={() => onIgnore(alert.appKey)}
-          className="surface-solid instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 px-2.5 py-1 text-xs font-medium hover:border-[var(--line-hi)]"
+          className="btn-tactile surface-solid instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 px-2.5 py-1 text-xs font-medium hover:border-[var(--line-hi)]"
           style={{ color: "var(--text-2)" }}
         >
           <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />

@@ -23,7 +23,7 @@ export function AdvicePanel({
 
   return (
     <aside
-      className="glass-popover flex w-full shrink-0 flex-col gap-4 p-5 lg:w-80"
+      className="advice-enter glass-popover flex w-full shrink-0 flex-col gap-4 p-5 lg:w-80"
       aria-label="Memory advice"
     >
       <div className="flex items-center gap-2">
@@ -57,7 +57,7 @@ export function AdvicePanel({
                 <button
                   type="button"
                   onClick={() => onInspect(alert.appKey)}
-                  className="instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
+                  className="btn-tactile instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
                   style={{
                     backgroundColor: "var(--tide)",
                     color: "var(--ink-0)",
@@ -69,7 +69,7 @@ export function AdvicePanel({
                 <button
                   type="button"
                   onClick={() => onSnooze(alert.appKey)}
-                  className="surface-solid instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium hover:border-[var(--line-hi)]"
+                  className="btn-tactile surface-solid instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium hover:border-[var(--line-hi)]"
                   style={{ color: "var(--text-1)" }}
                 >
                   <BellOff className="h-3.5 w-3.5" aria-hidden="true" />
@@ -78,7 +78,7 @@ export function AdvicePanel({
                 <button
                   type="button"
                   onClick={() => onIgnore(alert.appKey)}
-                  className="surface-solid instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium hover:border-[var(--line-hi)]"
+                  className="btn-tactile surface-solid instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium hover:border-[var(--line-hi)]"
                   style={{ color: "var(--text-2)" }}
                 >
                   <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />

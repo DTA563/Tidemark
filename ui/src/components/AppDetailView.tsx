@@ -192,7 +192,7 @@ export function AppDetailView({
           <button
             type="button"
             onClick={onBack}
-            className="instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium hover:border-[var(--line-hi)]"
+            className="btn-tactile instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium hover:border-[var(--line-hi)]"
             style={{ backgroundColor: "var(--ink-1)", borderColor: "var(--line)", color: "var(--text-1)" }}
           >
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -245,8 +245,7 @@ export function AppDetailView({
         <div className="mt-4">
           {loading && points.length === 0 ? (
             <div
-              className="h-[160px] w-full rounded-xl"
-              style={{ backgroundColor: "var(--ink-1)" }}
+              className="skeleton-shimmer h-[160px] w-full rounded-xl"
               aria-hidden="true"
             />
           ) : points.length === 0 ? (
@@ -265,22 +264,26 @@ export function AppDetailView({
               >
                 <line x1="12" y1="80" x2="608" y2="80" stroke="var(--line)" strokeWidth="1" />
                 <line x1="12" y1="144" x2="608" y2="144" stroke="var(--line)" strokeWidth="1" />
-                <path
-                  d={chart.commitPath}
-                  fill="none"
-                  stroke={alert ? "var(--warn)" : "var(--tide)"}
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d={chart.wsPath}
-                  fill="none"
-                  stroke="var(--ok)"
-                  strokeWidth="1.75"
-                  strokeDasharray="4 4"
-                  strokeLinecap="round"
-                />
+                <g key={range}>
+                  <path
+                    d={chart.commitPath}
+                    pathLength={1}
+                    fill="none"
+                    stroke={alert ? "var(--warn)" : "var(--tide)"}
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="waterline-draw"
+                  />
+                  <path
+                    d={chart.wsPath}
+                    fill="none"
+                    stroke="var(--ok)"
+                    strokeWidth="1.75"
+                    strokeDasharray="4 4"
+                    strokeLinecap="round"
+                  />
+                </g>
               </svg>
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="tabular-nums" style={{ color: "var(--text-3)" }}>
@@ -342,7 +345,7 @@ export function AppDetailView({
             type="button"
             disabled={busy}
             onClick={() => void handleSnooze()}
-            className="surface-solid instrument-transition inline-flex min-h-[36px] cursor-pointer items-center gap-2 px-4 py-2 text-xs font-medium hover:border-[var(--line-hi)] disabled:opacity-50"
+            className="btn-tactile surface-solid instrument-transition inline-flex min-h-[36px] cursor-pointer items-center gap-2 px-4 py-2 text-xs font-medium hover:border-[var(--line-hi)] disabled:opacity-50"
             style={{ color: "var(--text-1)" }}
           >
             <BellOff className="h-3.5 w-3.5" aria-hidden="true" />
@@ -353,7 +356,7 @@ export function AppDetailView({
             type="button"
             disabled={busy}
             onClick={() => void handleIgnore()}
-            className="surface-solid instrument-transition inline-flex min-h-[36px] cursor-pointer items-center gap-2 px-4 py-2 text-xs font-medium hover:border-[var(--line-hi)] disabled:opacity-50"
+            className="btn-tactile surface-solid instrument-transition inline-flex min-h-[36px] cursor-pointer items-center gap-2 px-4 py-2 text-xs font-medium hover:border-[var(--line-hi)] disabled:opacity-50"
             style={{ color: "var(--text-2)" }}
           >
             <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />

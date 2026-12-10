@@ -21,6 +21,10 @@
   --blur-1: 18px;
   --blur-2: 28px;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-water: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 150ms;
+  --dur-base: 220ms;
+  --dur-chart: 420ms;
 }
 
 *,
@@ -40,6 +44,16 @@ body {
   color: var(--text-1);
   font-family: "Bricolage Grotesque Variable", "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: -4%;
+  pointer-events: none;
+  z-index: -1;
+  background-image: radial-gradient(48% 36% at 22% 14%, rgba(61, 214, 198, 0.06), transparent 70%);
+  animation: tidemark-ambient-drift 24s ease-in-out infinite alternate;
 }
 
 .tabular-nums {
@@ -82,17 +96,203 @@ body {
 }
 
 .waterline-draw {
-  stroke-dasharray: 1200;
+  stroke-dasharray: 1;
   stroke-dashoffset: 0;
-  animation: tidemark-draw 420ms var(--ease) 1;
+  animation: tidemark-draw var(--dur-chart) var(--ease-water) 1;
+}
+
+.waterline-area-enter {
+  animation: tidemark-fade-in 300ms var(--ease-water) 60ms both;
+}
+
+.view-enter {
+  animation: tidemark-view-in var(--dur-base) var(--ease-water) both;
+}
+
+.overlay-backdrop-enter {
+  animation: tidemark-fade-in 180ms var(--ease) both;
+}
+
+.overlay-panel-enter {
+  animation: tidemark-panel-in var(--dur-base) var(--ease-water) both;
+}
+
+.flyout-enter {
+  animation: tidemark-flyout-in 200ms var(--ease-water) both;
+}
+
+.toast-enter {
+  animation: tidemark-toast-in var(--dur-base) var(--ease-water) both;
+}
+
+.advice-enter {
+  animation: tidemark-advice-in var(--dur-base) var(--ease-water) both;
+}
+
+.tide-beacon-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: tidemark-beacon 2.8s var(--ease-water) infinite;
+}
+
+.brand-alert-glow {
+  animation: tidemark-alert-breathe 3.6s ease-in-out infinite;
+}
+
+.skeleton-shimmer {
+  background-color: var(--ink-1);
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(160, 220, 235, 0.07) 50%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: tidemark-shimmer 1.8s ease-in-out infinite;
+}
+
+.spin-once {
+  animation: tidemark-spin-once 420ms var(--ease-water) 1;
+}
+
+.row-enter {
+  animation: tidemark-row-in 160ms var(--ease-water) both;
+}
+
+.btn-tactile:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 @keyframes tidemark-draw {
   from {
-    stroke-dashoffset: 1200;
+    stroke-dashoffset: 1;
   }
   to {
     stroke-dashoffset: 0;
+  }
+}
+
+@keyframes tidemark-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes tidemark-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tidemark-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes tidemark-flyout-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes tidemark-toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes tidemark-advice-in {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes tidemark-beacon {
+  0% {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  70%,
+  100% {
+    opacity: 0;
+    transform: scale(2.3);
+  }
+}
+
+@keyframes tidemark-alert-breathe {
+  0%,
+  100% {
+    opacity: 0.42;
+  }
+  50% {
+    opacity: 0.78;
+  }
+}
+
+@keyframes tidemark-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes tidemark-spin-once {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes tidemark-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tidemark-ambient-drift {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(1.5%, -1%, 0);
   }
 }
 
@@ -107,8 +307,13 @@ body {
   backdrop-filter: none;
 }
 
-[data-window-focused="false"] .waterline-draw,
-[data-window-focused="false"] .instrument-transition {
+[data-reduce-transparency="true"] body::before {
+  display: none;
+}
+
+[data-window-focused="false"] *,
+[data-window-focused="false"] *::before,
+[data-window-focused="false"] *::after {
   animation-play-state: paused !important;
   transition-duration: 0.01ms !important;
 }
@@ -124,6 +329,10 @@ body {
 }
 
 @media (forced-colors: active) {
+  body::before {
+    display: none;
+  }
+
   .glass,
   .glass-popover,
   .surface-solid,

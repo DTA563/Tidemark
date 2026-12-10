@@ -17,9 +17,10 @@ const RANGE_OPTIONS: readonly SegmentedOption<WaterlineRange>[] = [
 interface WaterlineProps {
   highWaterCommit?: number;
   refreshToken?: string | number;
+  paused?: boolean;
 }
 
-export function Waterline({ highWaterCommit = 0, refreshToken }: WaterlineProps) {
+export function Waterline({ highWaterCommit = 0, refreshToken, paused = false }: WaterlineProps) {
   const [range, setRange] = useState<WaterlineRange>("1h");
   const [history, setHistory] = useState<SystemHistory | null>(null);
   const [loading, setLoading] = useState(true);
@@ -61,6 +62,7 @@ export function Waterline({ highWaterCommit = 0, refreshToken }: WaterlineProps)
         maxVal: 1,
         linePath: "",
         areaPath: "",
+        lastCoord: null as { x: number; y: number } | null,
         hwmY: 20,
         startLabel: "",
         endLabel: "",
@@ -123,6 +125,7 @@ export function Waterline({ highWaterCommit = 0, refreshToken }: WaterlineProps)
       maxVal,
       linePath,
       areaPath,
+      lastCoord,
       hwmY,
       startLabel: formatTimeLabel(points[0].tsUnixS, range),
       endLabel: formatTimeLabel(points[points.length - 1].tsUnixS, range),
@@ -154,8 +157,7 @@ export function Waterline({ highWaterCommit = 0, refreshToken }: WaterlineProps)
       <div className="mt-4">
         {loading && points.length === 0 ? (
           <div
-            className="h-[148px] w-full rounded-xl"
-            style={{ backgroundColor: "var(--ink-1)" }}
+            className="skeleton-shimmer h-[148px] w-full rounded-xl"
             aria-hidden="true"
           />
         ) : points.length === 0 ? (
@@ -200,37 +202,70 @@ export function Waterline({ highWaterCommit = 0, refreshToken }: WaterlineProps)
               />
 
               {/* Dashed high-water mark */}
-              <line
-                x1="12"
-                y1={analysis.hwmY}
-                x2="628"
-                y2={analysis.hwmY}
-                stroke="var(--warn)"
-                strokeWidth="1.5"
-                strokeDasharray="6 5"
-              />
-              <text
-                x="624"
-                y={Math.max(12, analysis.hwmY - 6)}
-                textAnchor="end"
-                fill="var(--warn)"
-                fontSize="11"
-                className="tabular-nums"
+              <g
+                style={{
+                  transform: `translateY(${analysis.hwmY}px)`,
+                  transition: "transform 240ms var(--ease-water)",
+                }}
               >
-                High-water {formatBytes(analysis.peak)}
-              </text>
+                <line
+                  x1="12"
+                  y1={0}
+                  x2="628"
+                  y2={0}
+                  stroke="var(--warn)"
+                  strokeWidth="1.5"
+                  strokeDasharray="6 5"
+                />
+                <text
+                  x="624"
+                  y={analysis.hwmY < 22 ? 14 : -6}
+                  textAnchor="end"
+                  fill="var(--warn)"
+                  fontSize="11"
+                  className="tabular-nums"
+                >
+                  High-water {formatBytes(analysis.peak)}
+                </text>
+              </g>
 
-              {/* Waterline fill and trace */}
-              <path d={analysis.areaPath} fill={`url(#${gradientId})`} />
-              <path
-                d={analysis.linePath}
-                fill="none"
-                stroke="var(--tide)"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                className="waterline-draw"
-              />
+              {/* Waterline fill, trace, and live endpoint beacon */}
+              <g key={range}>
+                <path
+                  d={analysis.areaPath}
+                  fill={`url(#${gradientId})`}
+                  className="waterline-area-enter"
+                />
+                <path
+                  d={analysis.linePath}
+                  pathLength={1}
+                  fill="none"
+                  stroke="var(--tide)"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="waterline-draw"
+                />
+                {!paused && analysis.lastCoord ? (
+                  <g>
+                    <circle
+                      cx={analysis.lastCoord.x}
+                      cy={analysis.lastCoord.y}
+                      r="3.2"
+                      fill="none"
+                      stroke="var(--tide)"
+                      strokeWidth="1.5"
+                      className="tide-beacon-ring"
+                    />
+                    <circle
+                      cx={analysis.lastCoord.x}
+                      cy={analysis.lastCoord.y}
+                      r="3.2"
+                      fill="var(--tide)"
+                    />
+                  </g>
+                ) : null}
+              </g>
             </svg>
 
             <div

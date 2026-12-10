@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -46,6 +47,7 @@ export function PulseSentence({
   error,
   onRefresh,
 }: PulseSentenceProps) {
+  const [spinCount, setSpinCount] = useState(0);
   const state = resolveVisualState(pulse, paused);
 
   const badge = (() => {
@@ -84,11 +86,18 @@ export function PulseSentence({
           </span>
           <button
             type="button"
-            onClick={onRefresh}
-            className="surface-solid instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 px-3 py-1.5 text-xs font-medium hover:border-[var(--line-hi)]"
+            onClick={() => {
+              setSpinCount((c) => c + 1);
+              onRefresh();
+            }}
+            className="btn-tactile surface-solid instrument-transition inline-flex min-h-[32px] cursor-pointer items-center gap-1.5 px-3 py-1.5 text-xs font-medium hover:border-[var(--line-hi)]"
             style={{ color: "var(--text-1)" }}
           >
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <RefreshCw
+              key={spinCount}
+              className={spinCount > 0 ? "h-3.5 w-3.5 spin-once" : "h-3.5 w-3.5"}
+              aria-hidden="true"
+            />
             <span>Refresh</span>
           </button>
         </div>
@@ -124,8 +133,7 @@ export function PulseSentence({
           {[0, 1, 2, 3].map((slot) => (
             <div
               key={slot}
-              className="h-12 rounded-lg"
-              style={{ backgroundColor: "var(--ink-1)" }}
+              className="skeleton-shimmer h-12 rounded-lg"
             />
           ))}
         </div>

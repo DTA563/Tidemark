@@ -66,7 +66,7 @@ export function TitleBar({ paused, flagged = false }: TitleBarProps) {
           type="button"
           onClick={() => void handleMinimize()}
           aria-label="Minimize window"
-          className="instrument-transition inline-flex h-8 min-h-[32px] w-8 min-w-[32px] cursor-pointer items-center justify-center rounded-lg hover:bg-white/10"
+          className="btn-tactile instrument-transition inline-flex h-8 min-h-[32px] w-8 min-w-[32px] cursor-pointer items-center justify-center rounded-lg hover:bg-white/10"
           style={{ color: "var(--text-2)" }}
         >
           <Minus className="h-4 w-4" aria-hidden="true" />
@@ -75,7 +75,7 @@ export function TitleBar({ paused, flagged = false }: TitleBarProps) {
           type="button"
           onClick={() => void handleMaximize()}
           aria-label="Maximize window"
-          className="instrument-transition inline-flex h-8 min-h-[32px] w-8 min-w-[32px] cursor-pointer items-center justify-center rounded-lg hover:bg-white/10"
+          className="btn-tactile instrument-transition inline-flex h-8 min-h-[32px] w-8 min-w-[32px] cursor-pointer items-center justify-center rounded-lg hover:bg-white/10"
           style={{ color: "var(--text-2)" }}
         >
           <Square className="h-3.5 w-3.5" aria-hidden="true" />
@@ -84,7 +84,7 @@ export function TitleBar({ paused, flagged = false }: TitleBarProps) {
           type="button"
           onClick={() => void handleClose()}
           aria-label="Close window"
-          className="instrument-transition inline-flex h-8 min-h-[32px] w-8 min-w-[32px] cursor-pointer items-center justify-center rounded-lg hover:bg-white/10"
+          className="btn-tactile instrument-transition inline-flex h-8 min-h-[32px] w-8 min-w-[32px] cursor-pointer items-center justify-center rounded-lg hover:bg-[#ff7a6b]/20 hover:text-[var(--alert)]"
           style={{ color: "var(--text-2)" }}
         >
           <X className="h-4 w-4" aria-hidden="true" />

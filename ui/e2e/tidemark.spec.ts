@@ -526,6 +526,26 @@ test.describe("System preferences, contrast stress and scaling", () => {
     expect(ms).toBeLessThanOrEqual(300);
   });
 
+  test("unfocused window pauses animations and collapses transitions", async ({ page }) => {
+    await openHome(page);
+    const state = await page.evaluate(() => {
+      document.documentElement.setAttribute("data-window-focused", "false");
+      const trace = document.querySelector<HTMLElement>(".waterline-draw");
+      const beacon = document.querySelector<HTMLElement>(".tide-beacon-ring");
+      const btn = document.querySelector<HTMLElement>(".instrument-transition");
+      const maxDur = (v: string) =>
+        Math.max(...v.split(",").map((s) => parseFloat(s) * (s.trim().endsWith("ms") ? 1 : 1000)));
+      return {
+        tracePlayState: trace ? getComputedStyle(trace).animationPlayState : "",
+        beaconPlayState: beacon ? getComputedStyle(beacon).animationPlayState : "",
+        btnTransitionMs: btn ? maxDur(getComputedStyle(btn).transitionDuration) : -1,
+      };
+    });
+    expect(state.tracePlayState).toBe("paused");
+    expect(state.beaconPlayState).toBe("paused");
+    expect(state.btnTransitionMs).toBeLessThanOrEqual(1);
+  });
+
   test("forced white #FFFFFF page backdrop: axe finds no serious contrast problems (Home)", async ({ page }) => {
     await openHome(page, FLAGGED);
     await page.addStyleTag({ content: "html, body, #root { background: #FFFFFF !important; }" });
