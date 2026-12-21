@@ -4,6 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Embeds built frontend assets (`ui/dist`) via Tauri's custom protocol instead of
+# connecting to the Vite dev server (`devUrl`). `tauri build` enables this
+# automatically; plain `cargo build --release -p ra-app` must pass
+# `--features custom-protocol`.
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build.workspace = true
 

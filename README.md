@@ -75,7 +75,7 @@ npm --prefix ui run build
 node .agents/skills/glass-ui/scripts/contrast.mjs
 
 # Build the desktop app (or run `cargo tauri build` for the NSIS installer)
-cargo build --release -p ra-app
+cargo build --release -p ra-app --features custom-protocol
 ```
 
 ---

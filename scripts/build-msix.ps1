@@ -15,7 +15,13 @@ if (-not (Test-Path $manifestSrc)) {
     throw "Missing manifest: $manifestSrc"
 }
 if (-not (Test-Path $exePath)) {
-    throw "Missing plain release binary: $exePath. Run 'cargo build --release -p ra-app' first."
+    throw "Missing plain release binary: $exePath. Run 'npm --prefix ui run build' and 'cargo build --release -p ra-app --features custom-protocol' first."
+}
+
+$exeBytes = [System.IO.File]::ReadAllBytes($exePath)
+$exeText = [System.Text.Encoding]::ASCII.GetString($exeBytes)
+if (-not ($exeText -match 'assets/index-[A-Za-z0-9_-]+\.js')) {
+    throw "Refusing to package dev-mode binary: $exePath does not contain embedded UI assets (missing 'assets/index-*.js'). Run 'npm --prefix ui run build' and 'cargo build --release -p ra-app --features custom-protocol' so the app does not open http://localhost:1420."
 }
 
 $requiredAssets = @(
