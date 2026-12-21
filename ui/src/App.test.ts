@@ -125,8 +125,8 @@ describe("Deep-water instrument UI", () => {
       screen.getByText(/I watch what's using your memory and tell you when something looks wrong/i),
     ).toBeInTheDocument();
 
-    const startSwitch = screen.getByRole("switch", { name: /Start with Windows/i });
-    expect(startSwitch).toHaveAttribute("aria-checked", "false");
+    const startSwitch = screen.getByRole("switch", { name: /Start silently with Windows/i });
+    expect(startSwitch).toHaveAttribute("aria-checked", "true");
 
     fireEvent.click(screen.getByRole("button", { name: /Get started/i }));
 
@@ -136,6 +136,7 @@ describe("Deep-water instrument UI", () => {
 
     const saved = await getSettings();
     expect(saved.onboardingCompleted).toBe(true);
+    expect(saved.startWithWindows).toBe(true);
   });
 
   it("switches Waterline ranges, toggles Show all and Expert mode, and displays calm limited access", async () => {

@@ -2,6 +2,7 @@
 
 mod engine;
 
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -109,12 +110,14 @@ fn sync_tray_alert_from_engine(app: &AppHandle, engine: &Engine) {
 
 struct DeferredTauriEventSink {
     app: Mutex<Option<AppHandle>>,
+    notified_alert_ids: Mutex<HashSet<String>>,
 }
 
 impl DeferredTauriEventSink {
     fn new() -> Self {
         Self {
             app: Mutex::new(None),
+            notified_alert_ids: Mutex::new(HashSet::new()),
         }
     }
 
@@ -142,15 +145,52 @@ impl DeferredTauriEventSink {
     }
 }
 
+fn format_growth_label(growth_bytes: u64) -> String {
+    let mb = growth_bytes as f64 / (1024.0 * 1024.0);
+    if mb >= 1024.0 {
+        format!("{:.1} GB", mb / 1024.0)
+    } else {
+        format!("{:.0} MB", mb.max(1.0))
+    }
+}
+
+fn format_leak_toast_copy(alert: &LeakAlert, app_name: Option<&str>) -> (String, String) {
+    let fallback_name = alert
+        .app_key
+        .rsplit(['|', '\\', '/'])
+        .next()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("An app");
+    let display_name = app_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_name);
+    let title = format!("{display_name} memory is climbing");
+    let body = format!(
+        "Up {} over the last {} min. Click to inspect in Tidemark.",
+        format_growth_label(alert.growth_bytes),
+        alert.window_minutes
+    );
+    (title, body)
+}
+
 impl EventSink for DeferredTauriEventSink {
     fn emit_pulse(&self, pulse: &Pulse) {
         let Some(app) = self.handle() else {
             return;
         };
-        let has_leak_alerts = app
+        let active_alerts = app
             .try_state::<Engine>()
-            .and_then(|engine| engine.list_alerts().ok())
+            .and_then(|engine| engine.list_alerts().ok());
+        let has_leak_alerts = active_alerts
+            .as_ref()
             .is_some_and(|alerts| !alerts.is_empty());
+        if let Some(alerts) = active_alerts {
+            let active_ids: HashSet<String> = alerts.into_iter().map(|a| a.id).collect();
+            if let Ok(mut notified) = self.notified_alert_ids.lock() {
+                notified.retain(|id| active_ids.contains(id));
+            }
+        }
         let mode = if has_leak_alerts {
             TrayVisualMode::LeakAlert
         } else if pulse.level == PulseLevel::Attention {
@@ -167,7 +207,40 @@ impl EventSink for DeferredTauriEventSink {
             return;
         };
         set_tray_visual_mode(&app, TrayVisualMode::LeakAlert);
-        self.emit_if_main_visible(&app, "alert", alert);
+        let main_visible = app
+            .get_webview_window("main")
+            .and_then(|window| window.is_visible().ok())
+            == Some(true);
+        if main_visible {
+            self.emit_if_main_visible(&app, "alert", alert);
+            return;
+        }
+        if ra_platform::is_quiet_or_fullscreen() {
+            return;
+        }
+        let should_notify = self
+            .notified_alert_ids
+            .lock()
+            .map(|mut notified| notified.insert(alert.id.clone()))
+            .unwrap_or(false);
+        if !should_notify {
+            return;
+        }
+        let resolved_name = app
+            .try_state::<Engine>()
+            .and_then(|engine| engine.pulse(MAX_TOP_LIMIT).ok())
+            .and_then(|pulse| {
+                pulse
+                    .top
+                    .into_iter()
+                    .find(|group| group.key == alert.app_key)
+                    .map(|group| group.name)
+            });
+        let (title, body) = format_leak_toast_copy(alert, resolved_name.as_deref());
+        let app_for_click = app.clone();
+        let _ = ra_platform::show_leak_toast(&title, &body, move || {
+            show_main_window(&app_for_click);
+        });
     }
 
     fn emit_paused(&self, paused: bool) {
@@ -622,7 +695,8 @@ fn main() {
             }
         };
 
-    let start_minimized = has_minimized_flag(std::env::args());
+    let start_minimized =
+        has_minimized_flag(std::env::args()) || ra_platform::is_startup_task_activation();
 
     let db_path = resolve_db_path();
     let event_sink = Arc::new(DeferredTauriEventSink::new());

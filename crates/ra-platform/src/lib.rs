@@ -15,7 +15,8 @@ mod win32;
 #[cfg(windows)]
 pub use win32::{
     focus_existing_window, format_autostart_command, is_autostart_enabled, is_packaged_msix,
-    set_autostart, PowerSessionHandle, PowerSessionMonitor, SingleInstanceGuard,
+    is_startup_task_activation, set_autostart, show_leak_toast, PowerSessionHandle,
+    PowerSessionMonitor, SingleInstanceGuard,
 };
 
 #[cfg(not(windows))]
@@ -44,6 +45,19 @@ pub fn is_autostart_enabled() -> Result<bool, PlatformError> {
 #[cfg(not(windows))]
 pub fn is_packaged_msix() -> bool {
     false
+}
+
+#[cfg(not(windows))]
+pub fn is_startup_task_activation() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn show_leak_toast<F>(_title: &str, _body: &str, _on_activate: F) -> Result<(), PlatformError>
+where
+    F: Fn() + Send + Sync + 'static,
+{
+    Ok(())
 }
 
 #[cfg(not(windows))]

@@ -10,7 +10,7 @@ interface OnboardingModalProps {
 }
 
 export function OnboardingModal({ open, onComplete }: OnboardingModalProps) {
-  const [startWithWindows, setStartWithWindows] = useState(false);
+  const [startWithWindows, setStartWithWindows] = useState(true);
   const [saving, setSaving] = useState(false);
 
   const finish = async () => {
@@ -56,8 +56,8 @@ export function OnboardingModal({ open, onComplete }: OnboardingModalProps) {
 
         <div className="surface-solid px-4 py-2">
           <Toggle
-            label="Start with Windows?"
-            description="Default is Off. Recommended if you want Tidemark to catch slow leaks across the day."
+            label="Start silently with Windows"
+            description="Runs quietly in your system tray when you sign in — no startup window. You can turn this off anytime."
             checked={startWithWindows}
             onChange={setStartWithWindows}
             disabled={saving}

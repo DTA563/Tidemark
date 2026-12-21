@@ -112,15 +112,18 @@ test.describe("Onboarding modal", () => {
     await expect(dialog).toContainText("Never closes anything by itself");
     await expect(dialog).toContainText("No account, no internet");
 
-    // Opt-in defaults to No.
-    await expect(dialog.getByRole("switch", { name: "Start with Windows?" })).toHaveAttribute("aria-checked", "false");
+    // Silent tray startup defaults to On (Option A: user can opt out right here).
+    await expect(dialog.getByRole("switch", { name: "Start silently with Windows" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
 
     // Initial focus lands inside the dialog.
     await expect(dialog.getByRole("button", { name: "Dismiss welcome" })).toBeFocused();
     expect((await focusOutlineOf(page)).width).toBeGreaterThanOrEqual(2);
 
     await page.keyboard.press("Tab");
-    await expect(dialog.getByRole("switch", { name: "Start with Windows?" })).toBeFocused();
+    await expect(dialog.getByRole("switch", { name: "Start silently with Windows" })).toBeFocused();
     expect((await focusOutlineOf(page)).style).toBe("solid");
     await page.keyboard.press("Tab");
     await expect(dialog.getByRole("button", { name: "Get started" })).toBeFocused();
@@ -154,11 +157,13 @@ test.describe("Onboarding modal", () => {
     await expect(page.getByRole("dialog", { name: "Welcome to Tidemark" })).toHaveCount(0);
   });
 
-  test("Get started (with Start with Windows on) dismisses, persists the choice", async ({ page }) => {
+  test("Get started persists default silent startup and allows opting out", async ({ page }) => {
     await openApp(page, "/");
     const dialog = page.getByRole("dialog", { name: "Welcome to Tidemark" });
-    await dialog.getByRole("switch", { name: "Start with Windows?" }).click();
-    await expect(dialog.getByRole("switch", { name: "Start with Windows?" })).toHaveAttribute("aria-checked", "true");
+    await expect(dialog.getByRole("switch", { name: "Start silently with Windows" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
     await dialog.getByRole("button", { name: "Get started" }).click();
     await expect(dialog).toBeHidden();
 
@@ -168,6 +173,13 @@ test.describe("Onboarding modal", () => {
     await expect(page.getByRole("switch", { name: "Start with Windows", exact: true })).toHaveAttribute(
       "aria-checked",
       "true",
+    );
+
+    // Turning it off in Settings persists across reload.
+    await page.getByRole("switch", { name: "Start with Windows", exact: true }).click();
+    await expect(page.getByRole("switch", { name: "Start with Windows", exact: true })).toHaveAttribute(
+      "aria-checked",
+      "false",
     );
   });
 });

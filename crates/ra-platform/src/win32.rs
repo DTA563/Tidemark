@@ -6,8 +6,11 @@ use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 
 use ra_core::{PlatformError, SystemMemory};
-use windows::core::{HSTRING, PCWSTR};
-use windows::ApplicationModel::{StartupTask, StartupTaskState};
+use windows::core::{IInspectable, HSTRING, PCWSTR};
+use windows::ApplicationModel::Activation::ActivationKind;
+use windows::ApplicationModel::{AppInstance, StartupTask, StartupTaskState};
+use windows::Data::Xml::Dom::XmlDocument;
+use windows::Foundation::TypedEventHandler;
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, APPMODEL_ERROR_NO_PACKAGE, ERROR_ALREADY_EXISTS,
     ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA,
@@ -45,6 +48,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PBT_APMSUSPEND, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_NCDESTROY, WM_POWERBROADCAST,
     WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
+use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcessMemory {
@@ -610,12 +614,84 @@ unsafe extern "system" fn power_wnd_proc(
     }
 }
 
+const UNPACKED_TOAST_AUMID: &str = "dev.tidemark.app";
+
 pub fn is_packaged_msix() -> bool {
     let mut len: u32 = 0;
     // SAFETY: Passing `None` buffer with `len = 0` queries whether current process has package identity.
     let status = unsafe { GetCurrentPackageFullName(&mut len, None) };
     status != APPMODEL_ERROR_NO_PACKAGE
         && (status == ERROR_INSUFFICIENT_BUFFER || status == ERROR_SUCCESS)
+}
+
+pub fn is_startup_task_activation() -> bool {
+    if !is_packaged_msix() {
+        return false;
+    }
+    let Ok(args) = AppInstance::GetActivatedEventArgs() else {
+        return false;
+    };
+    args.Kind()
+        .map(|kind| kind == ActivationKind::StartupTask)
+        .unwrap_or(false)
+}
+
+fn escape_xml(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if ch.is_control() && !matches!(ch, '\t' | '\n' | '\r') {
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn build_leak_toast_xml(title: &str, body: &str) -> String {
+    format!(
+        "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
+        escape_xml(title),
+        escape_xml(body)
+    )
+}
+
+pub fn show_leak_toast<F>(title: &str, body: &str, on_activate: F) -> Result<(), PlatformError>
+where
+    F: Fn() + Send + Sync + 'static,
+{
+    let doc = XmlDocument::new().map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+    let xml = HSTRING::from(build_leak_toast_xml(title, body));
+    doc.LoadXml(&xml)
+        .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+
+    let toast = ToastNotification::CreateToastNotification(&doc)
+        .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+
+    let handler = TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, _| {
+        on_activate();
+        Ok(())
+    });
+    toast
+        .Activated(&handler)
+        .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+
+    let notifier = if is_packaged_msix() {
+        ToastNotificationManager::CreateToastNotifier()
+    } else {
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(UNPACKED_TOAST_AUMID))
+    }
+    .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+
+    notifier
+        .Show(&toast)
+        .map_err(|err| PlatformError::SystemMetrics(err.to_string()))
 }
 
 fn set_packaged_autostart(enabled: bool) -> Result<(), PlatformError> {
@@ -914,5 +990,23 @@ mod tests {
     fn set_autostart_rejects_empty_path_before_touching_registry() {
         assert!(set_autostart(true, Path::new("")).is_err());
         assert!(set_autostart(true, Path::new("   ")).is_err());
+    }
+
+    #[test]
+    fn escapes_xml_special_chars_and_control_bytes_in_toast_payload() {
+        let xml = build_leak_toast_xml(
+            "Foo & <Bar> \"Baz\"",
+            "Line\x00one\x07 'quoted' & <tag>\nLine two",
+        );
+        assert_eq!(
+            xml,
+            "<toast><visual><binding template=\"ToastGeneric\"><text>Foo &amp; &lt;Bar&gt; &quot;Baz&quot;</text><text>Lineone &apos;quoted&apos; &amp; &lt;tag&gt;\nLine two</text></binding></visual></toast>"
+        );
+    }
+
+    #[test]
+    fn is_startup_task_activation_returns_false_when_unpacked() {
+        assert!(!is_packaged_msix());
+        assert!(!is_startup_task_activation());
     }
 }
