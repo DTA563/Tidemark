@@ -32,7 +32,7 @@ export function SettingsView({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [appVersion, setAppVersion] = useState("v0.1.1");
+  const [appVersion, setAppVersion] = useState("v0.1.2");
   const [retentionDraft, setRetentionDraft] = useState(String(settings.retentionDays));
 
   useEffect(() => {

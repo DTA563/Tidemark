@@ -1734,7 +1734,7 @@ dependencies = [
 
 [[package]]
 name = "leaky"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2477,7 +2477,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "ra-app"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ra-core",
  "ra-platform",
@@ -2491,7 +2491,7 @@ dependencies = [
 
 [[package]]
 name = "ra-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2501,7 +2501,7 @@ dependencies = [
 
 [[package]]
 name = "ra-platform"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ra-core",
  "sysinfo",
@@ -2511,7 +2511,7 @@ dependencies = [
 
 [[package]]
 name = "ra-store"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ra-core",
  "rusqlite",

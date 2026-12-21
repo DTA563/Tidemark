@@ -12,6 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `winget` package submission (`DTA563.Tidemark`) updates after signed release verification.
 - Graceful user-confirmed window close (`WM_CLOSE`) in `v1.1`.
 
+## [0.1.2] - 2026-12-21
+
+### Fixed
+- **Microsoft Store MSIX Embedded UI (`ra-app`, `scripts`):**
+  - Enabled Tauri's `custom-protocol` feature (`custom-protocol = ["tauri/custom-protocol"]`) in `crates/ra-app/Cargo.toml` so plain `cargo build --release -p ra-app --features custom-protocol` embeds `ui/dist` instead of booting in dev mode pointing WebView2 at `http://localhost:1420`.
+  - Added a compile-time `build.rs` guard that refuses `release` builds of `ra-app` without `custom-protocol` enabled.
+  - Added a pre-pack binary verification check in `scripts/build-msix.ps1` that refuses to package any `ra-app.exe` missing embedded Vite assets (`assets/index-*.js`).
+  - Updated `README.md` release build instructions to include `--features custom-protocol`.
+
 ## [0.1.1] - 2026-12-21
 
 ### Added
