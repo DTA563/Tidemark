@@ -8,9 +8,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Planned
-- Authenticode signing via SignPath Foundation / Microsoft Store MSIX submission (`v1.0.0`).
-- `winget` package submission (`DTA563.Tidemark`) after signed release verification.
+- Authenticode signing via SignPath Foundation (`v1.0.0`).
+- `winget` package submission (`DTA563.Tidemark`) updates after signed release verification.
 - Graceful user-confirmed window close (`WM_CLOSE`) in `v1.1`.
+
+## [0.1.1] - 2026-12-21
+
+### Added
+- **Silent MSIX Startup & Background Leak Toasts (`ra-platform`, `ra-app`, `ui`):**
+  - Declared `windows.startupTask` (`TidemarkStartupTask`, `Enabled="false"`) in `AppxManifest.xml` with WinRT `StartupTask` autostart routing for packaged Microsoft Store installs.
+  - Added `is_startup_task_activation()` (`Windows.ApplicationModel.AppInstance::GetActivatedEventArgs()` checking `ActivationKind::StartupTask`) so Store sign-in launches boot silently to the tray with zero window flash.
+  - Added native Windows Toast notifications (`Windows.UI.Notifications`) when leaks fire while running hidden in the tray, respecting `is_quiet_or_fullscreen()`, deduplicating active alert IDs, and opening/focusing Tidemark on click.
+  - Updated first-run onboarding default to `Start silently with Windows` (ON by default, opt-out anytime in onboarding, Settings, or Windows Startup Apps).
+- **Windows OS Integration & Single-Instance Lock (`ra-platform`, `ra-app`):**
+  - Added `PowerSessionMonitor` (hidden `WS_OVERLAPPED` top-level window handling `WM_POWERBROADCAST` and `WM_WTSSESSION_CHANGE`, dropping 2 warmup samples on resume/unlock).
+  - Added `SingleInstanceGuard` + `focus_existing_window("Tidemark")` so launching a second instance brings the existing window forward.
+- **Deep-Water Instrument UI Animations (`ui`):**
+  - Added subtle GPU-compositor CSS/SVG animations (`view-enter`, `overlay-*`, `waterline-draw`, `tide-beacon-ring`, `brand-alert-glow`, `row-enter`, `btn-tactile`) that pause automatically when the window is unfocused or under `prefers-reduced-motion`.
+
+### Fixed
+- **Core Leak Detection & SQLite Store (`ra-core`, `ra-store`):**
+  - Introduced typed `SnoozeMode` enum (`"snoozed"` / `"ignored"`), fixed backward clock-skew cooldown lock, preserved `gap_before_window` post-sleep warmup detection across `window_start`, fixed short-tail `second_half_growth`, wired `trough_recovery_tolerance_ratio`, switched timestamp deltas to `i128`, stabilized active `LeakAlert.id`, added `RuleSet` bounds validation, and normalized `\\?\UNC\` paths.
+  - Migrated SQLite schema `v1 -> v2`, configured `PRAGMA busy_timeout=5000` before `WAL`, used `TransactionBehavior::Immediate`, fixed aligned `apply_retention` buckets without re-averaging, added `wal_checkpoint(TRUNCATE)` on wipe, pruned orphaned rows, and neutralized spreadsheet formula prefixes in CSV exports.
+- **Tray, IPC, Accessibility & Dependencies (`ra-app`, `ui`, `site`):**
+  - Auto-resolved active alerts on app exit/recovery, synchronized sampling and wipe with `writer_gate`/`wipe_epoch`, distinguished `TrayVisualMode` (`Healthy` / `HighMemory` / `LeakAlert`), replaced deprecated `AtomicU8::fetch_update` with `compare_exchange_weak`, and updated `serde_json` to `1.0.157` (`RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, `RUSTSEC-2026-0659`).
+  - Eliminated 5 s `Waterline` skeleton flicker, paused polling when hidden, preserved `onboardingCompleted` on wipe, fixed `SettingsView` retention draft validation, added `Dialog`/`TrayFlyout` focus restoration and `Segmented` roving focus, added High Contrast toggle/SVG rules, and fixed `site/` anchor `scroll-margin-top` and license metadata.
 
 ## [0.1.0] - 2026-12-02
 

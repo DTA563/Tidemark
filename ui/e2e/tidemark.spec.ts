@@ -373,7 +373,7 @@ test.describe("Settings", () => {
   test("has exactly the four sections General, Alerts, Data, About", async ({ page }) => {
     await openSettings(page);
     await expect(page.locator("main section h2")).toHaveText(["General", "Alerts", "Data", "About"]);
-    await expect(page.getByRole("region", { name: "About" })).toContainText("v0.1.0");
+    await expect(page.getByRole("region", { name: "About" })).toContainText("v0.1.1");
     await expect(page.getByRole("region", { name: "About" })).toContainText("MIT / Apache-2.0");
     await expect(page.getByRole("region", { name: "About" })).toContainText("What we collect: nothing");
     await expect(page.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");

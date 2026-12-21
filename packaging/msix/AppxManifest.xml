@@ -9,7 +9,7 @@
   <Identity
     Name="DavidAbe.TidemarkMemoryAdvisor"
     Publisher="CN=917FB16D-54FA-4A11-BB07-5CD018A95B77"
-    Version="0.1.0.0"
+    Version="0.1.1.0"
     ProcessorArchitecture="x64" />
 
   <Properties>
