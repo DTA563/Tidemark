@@ -1,8 +1,8 @@
 import { getVersion } from "@tauri-apps/api/app";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, ShieldCheck, Trash2 } from "lucide-react";
 import type { AppSettings, Sensitivity, SnoozedApp } from "../bindings";
-import { exportCsv, isTauriRuntime } from "../lib/ipc";
+import { exportCsvFile, formatIpcError, isTauriRuntime } from "../lib/ipc";
 import { Dialog } from "./Dialog";
 import { EmptyState } from "./EmptyState";
 import { Segmented, type SegmentedOption } from "./Segmented";
@@ -17,9 +17,14 @@ const SENSITIVITY_OPTIONS: readonly SegmentedOption<Sensitivity>[] = [
 interface SettingsViewProps {
   settings: AppSettings;
   snoozes: SnoozedApp[];
-  onUpdateSettings: (next: AppSettings) => Promise<void>;
+  onUpdateSettings: (next: AppSettings | Partial<AppSettings>) => Promise<void>;
   onClearSnooze: (appKey: string) => Promise<void>;
   onWipeData: () => Promise<void>;
+}
+
+interface StatusNotice {
+  kind: "info" | "error";
+  text: string;
 }
 
 export function SettingsView({
@@ -30,12 +35,22 @@ export function SettingsView({
   onWipeData,
 }: SettingsViewProps) {
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<StatusNotice | null>(null);
   const [busy, setBusy] = useState(false);
   const [appVersion, setAppVersion] = useState("v0.1.2");
   const [retentionDraft, setRetentionDraft] = useState(String(settings.retentionDays));
+  const retentionDraftRef = useRef(String(settings.retentionDays));
+  const retentionDaysRef = useRef(settings.retentionDays);
+  const retentionTimerRef = useRef<number | null>(null);
+  const onUpdateSettingsRef = useRef(onUpdateSettings);
 
   useEffect(() => {
+    onUpdateSettingsRef.current = onUpdateSettings;
+  }, [onUpdateSettings]);
+
+  useEffect(() => {
+    retentionDaysRef.current = settings.retentionDays;
+    retentionDraftRef.current = String(settings.retentionDays);
     setRetentionDraft(String(settings.retentionDays));
   }, [settings.retentionDays]);
 
@@ -54,34 +69,67 @@ export function SettingsView({
     };
   }, []);
 
-  const patchSettings = async (patch: Partial<AppSettings>) => {
-    const next = { ...settings, ...patch };
+  const patchSettings = useCallback(async (patch: Partial<AppSettings>) => {
     try {
-      await onUpdateSettings(next);
+      await onUpdateSettingsRef.current(patch);
+      setStatusNotice((prev) => (prev?.kind === "error" ? null : prev));
     } catch (err) {
-      setStatusMessage(
-        err instanceof Error && err.message
-          ? err.message
-          : "Could not save that setting right now.",
-      );
+      setStatusNotice({
+        kind: "error",
+        text: formatIpcError(err, "Could not save that setting right now."),
+      });
+    }
+  }, []);
+
+  const clearRetentionTimer = () => {
+    if (retentionTimerRef.current !== null) {
+      window.clearTimeout(retentionTimerRef.current);
+      retentionTimerRef.current = null;
     }
   };
 
-  const commitRetentionDraft = (rawValue: string) => {
-    const parsed = Number.parseInt(rawValue, 10);
-    if (Number.isNaN(parsed)) {
-      setRetentionDraft(String(settings.retentionDays));
-      return;
-    }
-    const clamped = Math.min(90, Math.max(1, parsed));
-    setRetentionDraft(String(clamped));
-    if (clamped !== settings.retentionDays) {
-      void patchSettings({ retentionDays: clamped });
-    }
-  };
+  const commitRetentionDraft = useCallback(
+    (rawValue: string) => {
+      clearRetentionTimer();
+      const parsed = Number.parseInt(rawValue, 10);
+      if (Number.isNaN(parsed)) {
+        const fallback = String(retentionDaysRef.current);
+        retentionDraftRef.current = fallback;
+        setRetentionDraft(fallback);
+        return;
+      }
+      const clamped = Math.min(90, Math.max(1, parsed));
+      const nextStr = String(clamped);
+      retentionDraftRef.current = nextStr;
+      setRetentionDraft(nextStr);
+      if (clamped !== retentionDaysRef.current) {
+        retentionDaysRef.current = clamped;
+        void patchSettings({ retentionDays: clamped });
+      }
+    },
+    [patchSettings],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (retentionTimerRef.current !== null) {
+        window.clearTimeout(retentionTimerRef.current);
+        retentionTimerRef.current = null;
+        const parsed = Number.parseInt(retentionDraftRef.current, 10);
+        if (!Number.isNaN(parsed)) {
+          const clamped = Math.min(90, Math.max(1, parsed));
+          if (clamped !== retentionDaysRef.current) {
+            void onUpdateSettingsRef.current({ retentionDays: clamped }).catch(() => {});
+          }
+        }
+      }
+    };
+  }, []);
 
   const handleRetentionChange = (rawValue: string) => {
+    retentionDraftRef.current = rawValue;
     setRetentionDraft(rawValue);
+    clearRetentionTimer();
     if (rawValue.trim() === "") {
       return;
     }
@@ -90,29 +138,40 @@ export function SettingsView({
       return;
     }
     if (parsed > 90) {
+      retentionDraftRef.current = "90";
       setRetentionDraft("90");
-      if (settings.retentionDays !== 90) {
+      if (retentionDaysRef.current !== 90) {
+        retentionDaysRef.current = 90;
         void patchSettings({ retentionDays: 90 });
       }
+      return;
+    }
+    if (parsed >= 1) {
+      retentionTimerRef.current = window.setTimeout(() => {
+        retentionTimerRef.current = null;
+        if (parsed !== retentionDaysRef.current) {
+          retentionDaysRef.current = parsed;
+          void patchSettings({ retentionDays: parsed });
+        }
+      }, 250);
     }
   };
 
   const handleExportCsv = async () => {
     setBusy(true);
     try {
-      const csv = await exportCsv();
-      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = "tidemark-history.csv";
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      URL.revokeObjectURL(url);
-      setStatusMessage("Exported local history to tidemark-history.csv.");
-    } catch {
-      setStatusMessage("Could not export CSV right now.");
+      const savedPath = await exportCsvFile();
+      if (savedPath !== null) {
+        setStatusNotice({
+          kind: "info",
+          text: `Exported local history to ${savedPath}.`,
+        });
+      }
+    } catch (err) {
+      setStatusNotice({
+        kind: "error",
+        text: formatIpcError(err, "Could not export CSV right now."),
+      });
     } finally {
       setBusy(false);
     }
@@ -123,9 +182,15 @@ export function SettingsView({
     try {
       await onWipeData();
       setConfirmOpen(false);
-      setStatusMessage("All local memory history and alert preferences have been deleted.");
-    } catch {
-      setStatusMessage("Could not delete local data right now.");
+      setStatusNotice({
+        kind: "info",
+        text: "All local memory history and alert preferences have been deleted.",
+      });
+    } catch (err) {
+      setStatusNotice({
+        kind: "error",
+        text: formatIpcError(err, "Could not delete local data right now."),
+      });
     } finally {
       setBusy(false);
     }
@@ -142,13 +207,16 @@ export function SettingsView({
         </p>
       </div>
 
-      {statusMessage ? (
+      {statusNotice ? (
         <p
-          role="status"
+          role={statusNotice.kind === "error" ? "alert" : "status"}
           className="surface-solid px-4 py-2.5 text-sm font-medium"
-          style={{ color: "var(--tide)" }}
+          style={{
+            color: statusNotice.kind === "error" ? "var(--alert)" : "var(--tide)",
+            borderColor: statusNotice.kind === "error" ? "var(--alert)" : "var(--line)",
+          }}
         >
-          {statusMessage}
+          {statusNotice.text}
         </p>
       ) : null}
 

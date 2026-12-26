@@ -440,6 +440,48 @@ test.describe("Settings", () => {
     await page.getByRole("button", { name: "Export CSV" }).click();
     expect((await download).suggestedFilename()).toBe("tidemark-history.csv");
   });
+
+  test("History length persists without requiring blur when navigating away", async ({ page }) => {
+    await openSettings(page);
+    const retention = page.getByLabel("History length (days)");
+    await retention.fill("30");
+    // Navigate away immediately without blurring first.
+    await page.getByRole("button", { name: "Home" }).click();
+    await expect(page.getByRole("heading", { name: "Waterline" })).toBeVisible();
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByLabel("History length (days)")).toHaveValue("30");
+
+    await page.reload();
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByLabel("History length (days)")).toHaveValue("30");
+  });
+
+  test("Title bar stays pinned at top when scrolling Home and Settings", async ({ page }) => {
+    await page.setViewportSize({ width: 920, height: 600 });
+    await openHome(page);
+    await page.getByRole("button", { name: /^Show all \(\d+\)$/ }).click();
+    const scroller = page.locator('[data-scroll-container="main"]');
+    const banner = page.getByRole("banner");
+
+    await scroller.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    expect(await scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    const homeBox = await banner.boundingBox();
+    expect(homeBox?.y).toBeLessThanOrEqual(1);
+    await expect(banner.getByRole("button", { name: "Minimize window" })).toBeVisible();
+    await expect(banner.getByRole("button", { name: "Close window" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+    await scroller.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    expect(await scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    const settingsBox = await banner.boundingBox();
+    expect(settingsBox?.y).toBeLessThanOrEqual(1);
+    await expect(banner.getByRole("button", { name: "Close window" })).toBeVisible();
+  });
 });
 
 // ---------------------------------------------------------------------- tray

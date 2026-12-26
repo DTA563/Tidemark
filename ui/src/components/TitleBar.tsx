@@ -41,7 +41,7 @@ export function TitleBar({ paused, flagged = false }: TitleBarProps) {
   return (
     <header
       data-tauri-drag-region
-      className="flex h-11 shrink-0 items-center justify-between border-b px-4 select-none"
+      className="z-30 flex h-11 shrink-0 items-center justify-between border-b px-4 select-none"
       style={{ borderColor: "var(--line)", backgroundColor: "var(--ink-1)" }}
     >
       <div data-tauri-drag-region className="flex items-center gap-2.5">

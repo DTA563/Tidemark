@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Home,
   Layers,
@@ -22,6 +22,7 @@ import { TrayFlyout } from "./components/TrayFlyout";
 import { Waterline } from "./components/Waterline";
 import {
   clearSnooze,
+  formatIpcError,
   getPulse,
   getSettings,
   ignoreApp,
@@ -53,6 +54,9 @@ export default function App() {
   const [dismissedToastIds, setDismissedToastIds] = useState<Set<string>>(() => new Set());
   const [snoozes, setSnoozes] = useState<SnoozedApp[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const settingsRef = useRef<AppSettings | null>(null);
+  const settingsVersionRef = useRef(0);
+  const settingsQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [paused, setPaused] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
@@ -78,10 +82,14 @@ export default function App() {
   }, []);
 
   const loadSettingsAndSnoozes = useCallback(async () => {
+    const startVersion = settingsVersionRef.current;
     try {
       const [nextSettings, nextSnoozes] = await Promise.all([getSettings(), listSnoozes()]);
-      setSettings(nextSettings);
       setSnoozes(nextSnoozes);
+      if (settingsVersionRef.current === startVersion) {
+        settingsRef.current = nextSettings;
+        setSettings(nextSettings);
+      }
     } catch {
       // Keep defaults if settings fail to load transiently.
     }
@@ -100,6 +108,7 @@ export default function App() {
     const handleVisibilityRefresh = () => {
       if (document.visibilityState === "visible") {
         void loadSnapshot();
+        void loadSettingsAndSnoozes();
       }
     };
     document.addEventListener("visibilitychange", handleVisibilityRefresh);
@@ -182,24 +191,52 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (view === "settings") {
+      void loadSettingsAndSnoozes();
+    }
+  }, [view, loadSettingsAndSnoozes]);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
   const updateSettings = useCallback(
-    async (next: AppSettings) => {
-      const previous = settings;
-      setSettings(next);
-      try {
-        await setSettingsIpc(next);
-        setError(null);
-      } catch (err) {
-        setSettings(previous);
-        setError(
-          err instanceof Error && err.message
-            ? err.message
-            : "Couldn't save your settings just now.",
-        );
-        throw err;
-      }
+    async (patchOrNext: AppSettings | Partial<AppSettings>) => {
+      const run = async () => {
+        const previous = settingsRef.current;
+        const base: AppSettings = previous ?? {
+          onboardingCompleted: true,
+          startWithWindows: false,
+          reduceTransparency: false,
+          expertMode: false,
+          sensitivity: "balanced",
+          retentionDays: 14,
+        };
+        const next: AppSettings = { ...base, ...patchOrNext };
+        settingsVersionRef.current += 1;
+        settingsRef.current = next;
+        setSettings(next);
+        try {
+          await setSettingsIpc(next);
+          setError(null);
+          if (previous && previous.sensitivity !== next.sensitivity) {
+            await loadSnapshot();
+          }
+        } catch (err) {
+          settingsRef.current = previous;
+          setSettings(previous);
+          const msg = formatIpcError(err, "Couldn't save your settings just now.");
+          setError(msg);
+          throw new Error(msg);
+        }
+      };
+
+      const queued = settingsQueueRef.current.then(run, run);
+      settingsQueueRef.current = queued.catch(() => {});
+      return queued;
     },
-    [settings],
+    [loadSnapshot],
   );
 
   const handleCompleteOnboarding = useCallback(
@@ -318,15 +355,19 @@ export default function App() {
   const handleWipeData = useCallback(async () => {
     try {
       await wipeData();
+      settingsVersionRef.current += 1;
       setDismissedToastIds(new Set());
       await loadSnapshot();
       const [nextSnoozes, nextSettings] = await Promise.all([listSnoozes(), getSettings()]);
       setSnoozes(nextSnoozes);
-      setSettings((prev) =>
-        prev?.onboardingCompleted && !nextSettings.onboardingCompleted
-          ? { ...nextSettings, onboardingCompleted: true }
-          : nextSettings,
-      );
+      setSettings((prev) => {
+        const merged =
+          prev?.onboardingCompleted && !nextSettings.onboardingCompleted
+            ? { ...nextSettings, onboardingCompleted: true }
+            : nextSettings;
+        settingsRef.current = merged;
+        return merged;
+      });
       setError(null);
     } catch (err) {
       setError("Couldn't wipe local history right now.");
@@ -366,15 +407,16 @@ export default function App() {
   const hasLeakAlert = pulse?.level === "attention" || alerts.length > 0;
 
   return (
-    <div className="flex min-h-screen flex-col">
+    <div className="flex h-screen flex-col overflow-hidden">
       <TitleBar paused={paused} flagged={hasLeakAlert} />
 
-      <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 px-4 py-5 md:flex-row md:px-6">
-        {/* Narrow left instrument rail */}
-        <nav
-          aria-label="Primary navigation"
-          className="surface-rail flex shrink-0 flex-row flex-wrap items-center justify-between gap-2 p-3 md:w-52 md:flex-col md:items-stretch md:justify-start"
-        >
+      <div className="min-h-0 flex-1 overflow-y-auto" data-scroll-container="main">
+        <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 py-5 md:flex-row md:items-start md:px-6">
+          {/* Narrow left instrument rail */}
+          <nav
+            aria-label="Primary navigation"
+            className="surface-rail flex shrink-0 flex-row flex-wrap items-center justify-between gap-2 p-3 md:sticky md:top-5 md:w-52 md:flex-col md:items-stretch md:justify-start"
+          >
           <div className="flex flex-row items-center gap-1.5 md:flex-col md:items-stretch">
             <button
               type="button"
@@ -608,6 +650,7 @@ export default function App() {
             />
           ) : null}
         </div>
+      </div>
       </div>
 
       <AlertToast

@@ -464,6 +464,33 @@ export async function exportCsv(): Promise<string> {
   return invoke<string>("export_csv");
 }
 
+export function formatIpcError(err: unknown, fallback: string): string {
+  if (typeof err === "string" && err.trim().length > 0) {
+    return err.trim();
+  }
+  if (err instanceof Error && err.message.trim().length > 0) {
+    return err.message.trim();
+  }
+  return fallback;
+}
+
+export async function exportCsvFile(): Promise<string | null> {
+  if (!isMockMode()) {
+    return invoke<string | null>("export_csv_file");
+  }
+  const csv = await exportCsv();
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = "tidemark-history.csv";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return "tidemark-history.csv";
+}
+
 export async function wipeData(): Promise<void> {
   if (isMockMode()) {
     mockState.wiped = true;
