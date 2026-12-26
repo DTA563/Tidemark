@@ -96,6 +96,8 @@ pub struct Engine {
     shutdown: Arc<(Mutex<bool>, Condvar)>,
     pause_state: Arc<Mutex<PauseState>>,
     settings_state: Arc<RwLock<AppSettings>>,
+    base_rules: Arc<RuleSet>,
+    fg_history: Arc<Mutex<ForegroundHistory>>,
     _power_monitor: Option<PowerSessionMonitor>,
     sampler_thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -401,7 +403,7 @@ impl Engine {
         power_monitor: Option<PowerSessionMonitor>,
         power_handle: Option<PowerSessionHandle>,
     ) -> Result<Self, EngineError> {
-        let base_rules = load_rules_for_db(db_path)?;
+        let base_rules = Arc::new(load_rules_for_db(db_path)?);
         let mut writer_store = Store::open(db_path)?;
         let reader_store = Store::open(db_path)?;
         let initial_settings = writer_store.get_settings()?;
@@ -415,18 +417,18 @@ impl Engine {
         let _ = writer_store
             .apply_retention(initial_snapshot.ts_unix_s, initial_settings.retention_days)?;
 
-        let mut fg_history = ForegroundHistory::new();
+        let mut initial_fg_history = ForegroundHistory::new();
         let cutoff = initial_snapshot.ts_unix_s.saturating_sub(
             i64::from(effective_rules.default_rule.window_minutes)
                 .saturating_mul(60)
                 .saturating_mul(2),
         );
-        record_foreground_observations(&mut fg_history, &initial_batch, cutoff);
+        record_foreground_observations(&mut initial_fg_history, &initial_batch, cutoff);
 
         let (trends, active_alerts, has_baseline) = evaluate_and_persist_rules(
             initial_snapshot.ts_unix_s,
             &initial_batch.apps,
-            &fg_history,
+            &initial_fg_history,
             &mut writer_store,
             &effective_rules,
         );
@@ -457,6 +459,7 @@ impl Engine {
         let shutdown = Arc::new((Mutex::new(false), Condvar::new()));
         let pause_state = Arc::new(Mutex::new(PauseState::default()));
         let settings_state = Arc::new(RwLock::new(initial_settings));
+        let fg_history = Arc::new(Mutex::new(initial_fg_history));
 
         let thread_latest = Arc::clone(&latest);
         let thread_gate = Arc::clone(&writer_gate);
@@ -464,6 +467,8 @@ impl Engine {
         let thread_shutdown = Arc::clone(&shutdown);
         let thread_pause = Arc::clone(&pause_state);
         let thread_settings = Arc::clone(&settings_state);
+        let thread_rules = Arc::clone(&base_rules);
+        let thread_fg_history = Arc::clone(&fg_history);
         let initial_ts = initial_snapshot.ts_unix_s;
         let flush_threshold = flush_every_ticks.max(1);
 
@@ -473,8 +478,8 @@ impl Engine {
                 Self::run_sampler_loop(
                     source,
                     writer_store,
-                    base_rules,
-                    fg_history,
+                    thread_rules,
+                    thread_fg_history,
                     thread_latest,
                     thread_gate,
                     thread_wipe_epoch,
@@ -499,6 +504,8 @@ impl Engine {
             shutdown,
             pause_state,
             settings_state,
+            base_rules,
+            fg_history,
             _power_monitor: power_monitor,
             sampler_thread: Mutex::new(Some(handle)),
         })
@@ -508,8 +515,8 @@ impl Engine {
     fn run_sampler_loop<S: ProcessSource>(
         mut source: S,
         mut writer_store: Store,
-        base_rules: RuleSet,
-        mut fg_history: ForegroundHistory,
+        base_rules: Arc<RuleSet>,
+        fg_history: Arc<Mutex<ForegroundHistory>>,
         latest: Arc<RwLock<LatestSnapshotState>>,
         writer_gate: Arc<Mutex<()>>,
         wipe_epoch: Arc<AtomicU64>,
@@ -565,7 +572,9 @@ impl Engine {
 
             let pre_sample_epoch = wipe_epoch.load(Ordering::Acquire);
             if pre_sample_epoch != seen_wipe_epoch {
-                fg_history.clear();
+                if let Ok(mut fg) = fg_history.lock() {
+                    fg.clear();
+                }
                 known_alert_ids.clear();
                 tick_count = 0;
                 seen_wipe_epoch = pre_sample_epoch;
@@ -586,7 +595,9 @@ impl Engine {
             };
             let post_gate_epoch = wipe_epoch.load(Ordering::Acquire);
             if post_gate_epoch != seen_wipe_epoch {
-                fg_history.clear();
+                if let Ok(mut fg) = fg_history.lock() {
+                    fg.clear();
+                }
                 known_alert_ids.clear();
                 tick_count = 0;
                 seen_wipe_epoch = post_gate_epoch;
@@ -603,11 +614,13 @@ impl Engine {
                 .saturating_mul(2);
 
             let batch = snapshot_to_batch(&snapshot);
-            record_foreground_observations(
-                &mut fg_history,
-                &batch,
-                snapshot.ts_unix_s.saturating_sub(lookback_secs),
-            );
+            if let Ok(mut fg) = fg_history.lock() {
+                record_foreground_observations(
+                    &mut fg,
+                    &batch,
+                    snapshot.ts_unix_s.saturating_sub(lookback_secs),
+                );
+            }
             let current_apps = batch.apps.clone();
 
             let mut emitted_pulse = None;
@@ -636,13 +649,19 @@ impl Engine {
                 if flush_pending_batches(&latest, &mut writer_store).is_ok() {
                     tick_count = 0;
 
-                    let (trends, active_alerts, has_baseline) = evaluate_and_persist_rules(
-                        snapshot.ts_unix_s,
-                        &current_apps,
-                        &fg_history,
-                        &mut writer_store,
-                        &rules,
-                    );
+                    let (trends, active_alerts, has_baseline) = {
+                        let fg_snapshot = fg_history
+                            .lock()
+                            .map(|guard| guard.clone())
+                            .unwrap_or_default();
+                        evaluate_and_persist_rules(
+                            snapshot.ts_unix_s,
+                            &current_apps,
+                            &fg_snapshot,
+                            &mut writer_store,
+                            &rules,
+                        )
+                    };
 
                     for alert in &active_alerts {
                         if !known_alert_ids.contains(&alert.id) {
@@ -908,18 +927,80 @@ impl Engine {
     }
 
     pub fn set_settings(&self, settings: AppSettings) -> Result<(), String> {
-        {
+        let _gate = self
+            .writer_gate
+            .lock()
+            .map_err(|_| "memory sampler is temporarily unavailable".to_string())?;
+
+        let (now_unix_s, current_apps) = {
+            let guard = self
+                .latest
+                .read()
+                .map_err(|_| "memory sampler state is temporarily unavailable".to_string())?;
+            let apps = group_processes_detailed(&guard.last_snapshot.processes);
+            (guard.last_snapshot.ts_unix_s, apps)
+        };
+
+        let (previous, reeval_result) = {
             let mut store = self
                 .reader_store
                 .lock()
                 .map_err(|_| "history database is temporarily unavailable".to_string())?;
+            let previous = store.get_settings().map_err(|err| err.to_string())?;
             store
                 .set_settings(&settings)
                 .map_err(|err| err.to_string())?;
-        }
+
+            if settings.retention_days < previous.retention_days {
+                let _ = store.apply_retention(now_unix_s, settings.retention_days);
+            }
+
+            let reeval = if settings.sensitivity != previous.sensitivity {
+                let effective_rules = rules_for_sensitivity(&self.base_rules, settings.sensitivity);
+                let fg_snapshot = self
+                    .fg_history
+                    .lock()
+                    .map(|guard| guard.clone())
+                    .unwrap_or_default();
+                Some(evaluate_and_persist_rules(
+                    now_unix_s,
+                    &current_apps,
+                    &fg_snapshot,
+                    &mut store,
+                    &effective_rules,
+                ))
+            } else {
+                None
+            };
+
+            (previous, reeval)
+        };
+
         if let Ok(mut guard) = self.settings_state.write() {
-            *guard = settings;
+            *guard = settings.clone();
         }
+
+        if let Some((trends, active_alerts, has_baseline)) = reeval_result {
+            let mut guard = self
+                .latest
+                .write()
+                .map_err(|_| "memory sampler state is temporarily unavailable".to_string())?;
+            let (pulse, next_hw) = build_pulse_with_analysis(
+                &guard.last_snapshot,
+                guard.high_water_commit,
+                MAX_TOP_LIMIT,
+                &trends,
+                &active_alerts,
+                has_baseline,
+            );
+            guard.trends = trends;
+            guard.active_alerts = active_alerts;
+            guard.has_baseline = has_baseline;
+            guard.pulse = pulse;
+            guard.high_water_commit = next_hw;
+        }
+
+        let _ = previous;
         Ok(())
     }
 
@@ -947,6 +1028,9 @@ impl Engine {
 
         if let Ok(mut guard) = self.settings_state.write() {
             *guard = AppSettings::default();
+        }
+        if let Ok(mut fg) = self.fg_history.lock() {
+            fg.clear();
         }
 
         let mut guard = self

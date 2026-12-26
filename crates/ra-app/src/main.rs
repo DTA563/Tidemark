@@ -273,15 +273,50 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    args.into_iter()
-        .skip(1)
-        .any(|arg| arg.as_ref() == "--minimized")
+    args.into_iter().skip(1).any(|arg| {
+        let lower = arg.as_ref().trim().to_ascii_lowercase();
+        matches!(
+            lower.as_str(),
+            "--minimized" | "-minimized" | "--background"
+        )
+    })
+}
+
+fn should_focus_existing_instance(start_minimized: bool) -> bool {
+    !start_minimized
 }
 
 fn sync_autostart(enabled: bool) -> Result<(), String> {
     let exe_path = std::env::current_exe()
         .map_err(|err| format!("Failed to locate Tidemark executable for startup: {err}"))?;
-    ra_platform::set_autostart(enabled, &exe_path).map_err(|err| err.to_string())
+    let result = ra_platform::set_autostart(enabled, &exe_path).map_err(|err| err.to_string());
+    if ra_platform::is_packaged_msix() {
+        let _ = ra_platform::remove_hkcu_run_autostart();
+    }
+    result
+}
+
+fn apply_window_transparency(app: &AppHandle, reduce_transparency: bool) {
+    if let Some(window) = app.get_webview_window("main") {
+        if reduce_transparency {
+            let _ = window.set_effects(None);
+        } else {
+            let effects = tauri::window::EffectsBuilder::new()
+                .effect(tauri::window::Effect::MicaDark)
+                .build();
+            let _ = window.set_effects(effects);
+        }
+    }
+}
+
+fn emit_pulse_if_main_visible(app: &AppHandle, engine: &Engine) {
+    if let Some(window) = app.get_webview_window("main") {
+        if window.is_visible().ok() == Some(true) {
+            if let Ok(pulse) = engine.pulse(DEFAULT_TOP_LIMIT) {
+                let _ = window.emit("pulse", &pulse);
+            }
+        }
+    }
 }
 
 fn current_unix_secs() -> i64 {
@@ -616,21 +651,74 @@ fn clear_snooze(state: tauri::State<'_, Engine>, app_key: String) -> Result<(), 
 }
 
 #[tauri::command]
-fn get_settings(state: tauri::State<'_, Engine>) -> Result<AppSettings, String> {
-    state.get_settings()
+async fn get_settings(app: AppHandle) -> Result<AppSettings, String> {
+    let mut settings = app
+        .try_state::<Engine>()
+        .ok_or_else(|| "memory engine is temporarily unavailable".to_string())?
+        .get_settings()?;
+
+    let actual_autostart = tauri::async_runtime::spawn_blocking(ra_platform::is_autostart_enabled)
+        .await
+        .ok()
+        .and_then(Result::ok);
+
+    if let Some(actual) = actual_autostart {
+        if settings.start_with_windows != actual {
+            settings.start_with_windows = actual;
+            if let Some(engine) = app.try_state::<Engine>() {
+                let _ = engine.set_settings(settings.clone());
+            }
+        }
+    }
+
+    Ok(settings)
 }
 
 #[tauri::command]
-fn set_settings(state: tauri::State<'_, Engine>, settings: AppSettings) -> Result<(), String> {
+async fn set_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
     validate_settings(&settings)?;
-    let previous = state.get_settings()?;
-    let start_with_windows = settings.start_with_windows;
-    state.set_settings(settings)?;
-    if previous.start_with_windows != start_with_windows {
-        if let Err(err) = sync_autostart(start_with_windows) {
-            let _ = state.set_settings(previous);
-            return Err(err);
+    let (previous, sensitivity_changed, transparency_changed, autostart_changed) = {
+        let engine = app
+            .try_state::<Engine>()
+            .ok_or_else(|| "memory engine is temporarily unavailable".to_string())?;
+        let previous = engine.get_settings()?;
+        let sensitivity_changed = previous.sensitivity != settings.sensitivity;
+        let transparency_changed = previous.reduce_transparency != settings.reduce_transparency;
+        let autostart_changed = previous.start_with_windows != settings.start_with_windows;
+        (
+            previous,
+            sensitivity_changed,
+            transparency_changed,
+            autostart_changed,
+        )
+    };
+
+    if autostart_changed {
+        let target = settings.start_with_windows;
+        tauri::async_runtime::spawn_blocking(move || sync_autostart(target))
+            .await
+            .map_err(|err| format!("Failed to update startup setting: {err}"))??;
+    }
+
+    let reduce_transparency = settings.reduce_transparency;
+    let engine = app
+        .try_state::<Engine>()
+        .ok_or_else(|| "memory engine is temporarily unavailable".to_string())?;
+    if let Err(err) = engine.set_settings(settings) {
+        if autostart_changed {
+            let rollback_target = previous.start_with_windows;
+            let _ =
+                tauri::async_runtime::spawn_blocking(move || sync_autostart(rollback_target)).await;
         }
+        return Err(err);
+    }
+
+    if transparency_changed {
+        apply_window_transparency(&app, reduce_transparency);
+    }
+    if sensitivity_changed {
+        sync_tray_alert_from_engine(&app, engine.inner());
+        emit_pulse_if_main_visible(&app, engine.inner());
     }
     Ok(())
 }
@@ -641,9 +729,32 @@ fn export_csv(state: tauri::State<'_, Engine>) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn export_csv_file(app: AppHandle) -> Result<Option<String>, String> {
+    let csv = app
+        .try_state::<Engine>()
+        .ok_or_else(|| "memory engine is temporarily unavailable".to_string())?
+        .export_csv()?;
+
+    let picked = tauri::async_runtime::spawn_blocking(|| {
+        ra_platform::pick_csv_save_path("tidemark-history.csv")
+    })
+    .await
+    .map_err(|err| format!("Failed to open save dialog: {err}"))?
+    .map_err(|err| err.to_string())?;
+
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+
+    fs::write(&path, csv).map_err(|err| format!("Failed to write CSV file: {err}"))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
 fn wipe_data(app: AppHandle, state: tauri::State<'_, Engine>) -> Result<(), String> {
     state.wipe_data()?;
     let _ = sync_autostart(false);
+    apply_window_transparency(&app, false);
     sync_tray_alert_from_engine(&app, state.inner());
     let _ = app.emit("paused", state.is_paused().unwrap_or(false));
     Ok(())
@@ -682,11 +793,16 @@ fn is_paused(state: tauri::State<'_, Engine>) -> Result<bool, String> {
 
 fn main() {
     install_crash_log_hook(resolve_crash_log_path());
+    let start_minimized =
+        has_minimized_flag(std::env::args()) || ra_platform::is_startup_task_activation();
+
     let _single_instance =
         match ra_platform::SingleInstanceGuard::acquire(SINGLE_INSTANCE_MUTEX_NAME) {
             Ok(Some(guard)) => Some(guard),
             Ok(None) => {
-                let _ = ra_platform::focus_existing_window("Tidemark");
+                if should_focus_existing_instance(start_minimized) {
+                    let _ = ra_platform::focus_existing_window("Tidemark");
+                }
                 return;
             }
             Err(err) => {
@@ -695,8 +811,9 @@ fn main() {
             }
         };
 
-    let start_minimized =
-        has_minimized_flag(std::env::args()) || ra_platform::is_startup_task_activation();
+    if ra_platform::is_packaged_msix() {
+        let _ = ra_platform::remove_hkcu_run_autostart();
+    }
 
     let db_path = resolve_db_path();
     let event_sink = Arc::new(DeferredTauriEventSink::new());
@@ -784,6 +901,10 @@ fn main() {
 
             sync_tray_alert_from_engine(app.handle(), app.state::<Engine>().inner());
 
+            if let Ok(settings) = app.state::<Engine>().get_settings() {
+                apply_window_transparency(app.handle(), settings.reduce_transparency);
+            }
+
             if !start_minimized {
                 show_main_window(app.handle());
             }
@@ -810,6 +931,7 @@ fn main() {
             get_settings,
             set_settings,
             export_csv,
+            export_csv_file,
             wipe_data,
             set_paused,
             pause_for_minutes,
@@ -1163,6 +1285,8 @@ mod tests {
     #[test]
     fn detects_minimized_cli_flag() {
         assert!(has_minimized_flag(["Tidemark.exe", "--minimized"]));
+        assert!(has_minimized_flag(["Tidemark.exe", "-MINIMIZED"]));
+        assert!(has_minimized_flag(["Tidemark.exe", "--background"]));
         assert!(has_minimized_flag([
             "Tidemark.exe",
             "--other",
@@ -1171,6 +1295,186 @@ mod tests {
         assert!(!has_minimized_flag(["Tidemark.exe"]));
         assert!(!has_minimized_flag(["--minimized"]));
         assert!(!has_minimized_flag(["Tidemark.exe", "--minimized=true"]));
+        assert!(!should_focus_existing_instance(true));
+        assert!(should_focus_existing_instance(false));
+    }
+
+    struct FixedSnapshotSource {
+        ts_unix_s: i64,
+        commit_bytes: u64,
+    }
+
+    impl ProcessSource for FixedSnapshotSource {
+        fn sample(&mut self) -> Result<SystemSnapshot, PlatformError> {
+            let mb = 1024 * 1024_u64;
+            Ok(SystemSnapshot {
+                ts_unix_s: self.ts_unix_s,
+                system: SystemMemory {
+                    phys_total: 16_000 * mb,
+                    phys_avail: 8_000 * mb,
+                    commit_total: self.commit_bytes,
+                    commit_limit: 24_000 * mb,
+                    high_water_commit: self.commit_bytes,
+                },
+                processes: vec![ProcessSample {
+                    pid: 100,
+                    name: "borderline.exe".to_string(),
+                    exe_path: Some(r"C:\Apps\borderline.exe".to_string()),
+                    publisher: Some("Demo Inc.".to_string()),
+                    commit_bytes: self.commit_bytes,
+                    private_ws_bytes: (self.commit_bytes * 9) / 10,
+                    is_foreground: false,
+                    access: AccessLevel::Full,
+                }],
+            })
+        }
+    }
+
+    #[test]
+    fn lowering_retention_days_immediately_prunes_older_samples() {
+        let temp = TempDbDir::new("retention_prune");
+        let mb = 1024 * 1024_u64;
+        let now = 1_760_000_100_i64; // Exact 300s boundary so 5m rollup preserves `old_ts`
+        let old_ts = now - (3 * 86_400);
+
+        {
+            let mut store = ra_store::Store::open(&temp.path).expect("open store");
+            store
+                .record_batches(&[ra_store::SnapshotBatch {
+                    ts_unix_s: old_ts,
+                    system: SystemMemory {
+                        phys_total: 16_000 * mb,
+                        phys_avail: 8_000 * mb,
+                        commit_total: 4_000 * mb,
+                        commit_limit: 24_000 * mb,
+                        high_water_commit: 4_000 * mb,
+                    },
+                    apps: Vec::new(),
+                }])
+                .expect("seed old sample");
+        }
+
+        let engine = Engine::start_with_source(
+            FixedSnapshotSource {
+                ts_unix_s: now,
+                commit_bytes: 500 * mb,
+            },
+            &temp.path,
+            Duration::from_secs(60),
+            10,
+        )
+        .expect("engine should start");
+
+        let before = engine
+            .system_history(HistoryRange::Days14)
+            .expect("history before");
+        assert!(
+            before.points.iter().any(|p| p.ts_unix_s == old_ts),
+            "expected seeded 3-day-old sample before lowering retention"
+        );
+
+        engine
+            .set_settings(AppSettings {
+                retention_days: 1,
+                ..AppSettings::default()
+            })
+            .expect("set retention to 1 day");
+
+        let after = engine
+            .system_history(HistoryRange::Days14)
+            .expect("history after");
+        assert!(
+            after.points.iter().all(|p| p.ts_unix_s != old_ts),
+            "expected 3-day-old sample to be pruned immediately"
+        );
+        engine.shutdown();
+    }
+
+    #[test]
+    fn changing_sensitivity_immediately_reevaluates_alerts() {
+        let temp = TempDbDir::new("sensitivity_reeval");
+        let mb = 1024 * 1024_u64;
+        let end_ts = 1_760_007_200_i64;
+        let start_ts = end_ts - 7_200; // 120 min
+        let app_key = r"c:\apps\borderline.exe|demo inc.";
+
+        // Total growth = 24 * 5.25 MB = ~126 MB over 2h (~63 MB/h):
+        // below Balanced threshold (150 MiB / 60 MB/h min slope? Wait: 63 MB/h, 126 MiB)
+        // Use 130 MiB over 2h: 65 MiB/h slope, 130 MiB growth ->
+        // Balanced needs >= 150 MiB growth; Sensitive (0.7x) needs >= 105 MiB growth.
+        {
+            let mut store = ra_store::Store::open(&temp.path).expect("open store");
+            let mut batches = Vec::new();
+            for i in 0..24_i64 {
+                let ts = start_ts + i * 300;
+                let commit = (200 * mb) + ((i as u64) * 130 * mb) / 24;
+                let snap = SystemSnapshot {
+                    ts_unix_s: ts,
+                    system: SystemMemory {
+                        phys_total: 16_000 * mb,
+                        phys_avail: 8_000 * mb,
+                        commit_total: commit,
+                        commit_limit: 24_000 * mb,
+                        high_water_commit: commit,
+                    },
+                    processes: vec![ProcessSample {
+                        pid: 100,
+                        name: "borderline.exe".to_string(),
+                        exe_path: Some(r"C:\Apps\borderline.exe".to_string()),
+                        publisher: Some("Demo Inc.".to_string()),
+                        commit_bytes: commit,
+                        private_ws_bytes: (commit * 9) / 10,
+                        is_foreground: false,
+                        access: AccessLevel::Full,
+                    }],
+                };
+                batches.push(ra_store::SnapshotBatch {
+                    ts_unix_s: snap.ts_unix_s,
+                    system: snap.system,
+                    apps: ra_core::group_processes_detailed(&snap.processes),
+                });
+            }
+            store
+                .record_batches(&batches)
+                .expect("seed borderline series");
+        }
+
+        let engine = Engine::start_with_source(
+            FixedSnapshotSource {
+                ts_unix_s: end_ts,
+                commit_bytes: 330 * mb,
+            },
+            &temp.path,
+            Duration::from_secs(60),
+            10,
+        )
+        .expect("engine should start");
+
+        assert!(
+            engine
+                .list_alerts()
+                .expect("alerts under balanced")
+                .is_empty(),
+            "borderline 130 MiB growth should not alert under Balanced"
+        );
+
+        engine
+            .set_settings(AppSettings {
+                sensitivity: ra_core::Sensitivity::Sensitive,
+                ..AppSettings::default()
+            })
+            .expect("switch to sensitive");
+
+        let sensitive_alerts = engine.list_alerts().expect("alerts under sensitive");
+        assert!(
+            sensitive_alerts.iter().any(|a| a.app_key == app_key),
+            "borderline 130 MiB growth should immediately alert under Sensitive without waiting for a flush tick"
+        );
+        assert_eq!(
+            engine.pulse(10).expect("pulse").level,
+            PulseLevel::Attention
+        );
+        engine.shutdown();
     }
 
     #[test]
