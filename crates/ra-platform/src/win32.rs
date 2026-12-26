@@ -1,25 +1,30 @@
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 
 use ra_core::{PlatformError, SystemMemory};
-use windows::core::{IInspectable, HSTRING, PCWSTR};
+use windows::core::{w, IInspectable, HSTRING, PCWSTR};
 use windows::ApplicationModel::Activation::ActivationKind;
 use windows::ApplicationModel::{AppInstance, StartupTask, StartupTaskState};
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::TypedEventHandler;
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, APPMODEL_ERROR_NO_PACKAGE, ERROR_ALREADY_EXISTS,
+    CloseHandle, GetLastError, APPMODEL_ERROR_NO_PACKAGE, ERROR_ALREADY_EXISTS, ERROR_CANCELLED,
     ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA,
-    ERROR_SUCCESS, HANDLE, HWND, LPARAM, LRESULT, WIN32_ERROR, WPARAM,
+    ERROR_SUCCESS, HANDLE, HWND, LPARAM, LRESULT, RPC_E_CHANGED_MODE, S_FALSE, S_OK, WIN32_ERROR,
+    WPARAM,
 };
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
 use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::{
     GetPerformanceInfo, GetProcessMemoryInfo, PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS,
@@ -36,9 +41,12 @@ use windows::Win32::System::RemoteDesktop::{
 use windows::Win32::System::Threading::{
     CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME,
-    QUNS_RUNNING_D3D_FULL_SCREEN,
+    FileSaveDialog, IFileSaveDialog, SHQueryUserNotificationState, FOS_FORCEFILESYSTEM,
+    FOS_OVERWRITEPROMPT, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME,
+    QUNS_RUNNING_D3D_FULL_SCREEN, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
@@ -616,6 +624,169 @@ unsafe extern "system" fn power_wnd_proc(
 
 const UNPACKED_TOAST_AUMID: &str = "dev.tidemark.app";
 
+struct WinRtMtaGuard {
+    should_uninit: bool,
+}
+
+impl WinRtMtaGuard {
+    fn init() -> Result<Self, PlatformError> {
+        // SAFETY: `RoInitialize` initializes the WinRT apartment on the current thread.
+        // We call `RoUninitialize` on drop only when `RoInitialize` returned `S_OK` or `S_FALSE`.
+        let hr = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        match hr {
+            Ok(()) => Ok(Self {
+                should_uninit: true,
+            }),
+            Err(err) if err.code() == S_FALSE => Ok(Self {
+                should_uninit: true,
+            }),
+            Err(err) if err.code() == RPC_E_CHANGED_MODE => Ok(Self {
+                should_uninit: false,
+            }),
+            Err(err) => Err(PlatformError::SystemMetrics(err.to_string())),
+        }
+    }
+}
+
+impl Drop for WinRtMtaGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            // SAFETY: Matches a successful `RoInitialize` on this thread.
+            unsafe { RoUninitialize() };
+        }
+    }
+}
+
+struct ComStaGuard {
+    should_uninit: bool,
+}
+
+impl ComStaGuard {
+    fn init() -> Result<Self, PlatformError> {
+        // SAFETY: Initializes COM as STA on the current thread for Shell file dialogs.
+        // Only calls `CoUninitialize` on drop when `S_OK` or `S_FALSE` was returned.
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        if hr == S_OK || hr == S_FALSE {
+            Ok(Self {
+                should_uninit: true,
+            })
+        } else if hr == RPC_E_CHANGED_MODE {
+            Ok(Self {
+                should_uninit: false,
+            })
+        } else {
+            Err(PlatformError::SystemMetrics(format!(
+                "CoInitializeEx failed (HRESULT 0x{:08x})",
+                hr.0
+            )))
+        }
+    }
+}
+
+impl Drop for ComStaGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            // SAFETY: Matches a successful `CoInitializeEx` on this thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+fn run_on_winrt_mta<T, F>(work: F) -> Result<T, PlatformError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, PlatformError> + Send + 'static,
+{
+    let handle = thread::Builder::new()
+        .name("tidemark-winrt-mta".to_string())
+        .spawn(move || {
+            let _guard = WinRtMtaGuard::init()?;
+            work()
+        })
+        .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+
+    handle
+        .join()
+        .map_err(|_| PlatformError::SystemMetrics("WinRT worker thread panicked".to_string()))?
+}
+
+pub fn pick_csv_save_path(default_filename: &str) -> Result<Option<PathBuf>, PlatformError> {
+    let default_name = default_filename.to_string();
+    let handle = thread::Builder::new()
+        .name("tidemark-save-dialog".to_string())
+        .spawn(move || {
+            let _com = ComStaGuard::init()?;
+            // SAFETY: COM is initialized on this dedicated STA thread, all pointers are valid
+            // stack/UTF-16 buffers, and the `IShellItem::GetDisplayName` allocation is freed
+            // with `CoTaskMemFree`.
+            unsafe {
+                let dialog: IFileSaveDialog =
+                    CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL)
+                        .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+
+                let mut flags = dialog
+                    .GetOptions()
+                    .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+                flags |= FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM;
+                dialog
+                    .SetOptions(flags)
+                    .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+
+                let filters = [
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("CSV files (*.csv)"),
+                        pszSpec: w!("*.csv"),
+                    },
+                    COMDLG_FILTERSPEC {
+                        pszName: w!("All files (*.*)"),
+                        pszSpec: w!("*.*"),
+                    },
+                ];
+                dialog
+                    .SetFileTypes(&filters)
+                    .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+                dialog
+                    .SetFileTypeIndex(1)
+                    .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+                dialog
+                    .SetDefaultExtension(w!("csv"))
+                    .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+
+                let default_name_w = wide_z(&default_name);
+                dialog
+                    .SetFileName(PCWSTR::from_raw(default_name_w.as_ptr()))
+                    .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+
+                match dialog.Show(None) {
+                    Ok(()) => {}
+                    Err(err) if err.code() == ERROR_CANCELLED.to_hresult() => return Ok(None),
+                    Err(err) => return Err(PlatformError::SystemMetrics(err.to_string())),
+                }
+
+                let item = dialog
+                    .GetResult()
+                    .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+                let pwstr = item
+                    .GetDisplayName(SIGDN_FILESYSPATH)
+                    .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+                let path_result = pwstr.to_string();
+                CoTaskMemFree(Some(pwstr.0.cast()));
+                let path_str =
+                    path_result.map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+                if path_str.trim().is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(PathBuf::from(path_str)))
+                }
+            }
+        })
+        .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+
+    handle.join().map_err(|_| {
+        PlatformError::SystemMetrics("Save dialog worker thread panicked".to_string())
+    })?
+}
+
 pub fn is_packaged_msix() -> bool {
     let mut len: u32 = 0;
     // SAFETY: Passing `None` buffer with `len = 0` queries whether current process has package identity.
@@ -628,12 +799,16 @@ pub fn is_startup_task_activation() -> bool {
     if !is_packaged_msix() {
         return false;
     }
-    let Ok(args) = AppInstance::GetActivatedEventArgs() else {
-        return false;
-    };
-    args.Kind()
-        .map(|kind| kind == ActivationKind::StartupTask)
-        .unwrap_or(false)
+    run_on_winrt_mta(|| {
+        let Ok(args) = AppInstance::GetActivatedEventArgs() else {
+            return Ok(false);
+        };
+        Ok(args
+            .Kind()
+            .map(|kind| kind == ActivationKind::StartupTask)
+            .unwrap_or(false))
+    })
+    .unwrap_or(false)
 }
 
 fn escape_xml(input: &str) -> String {
@@ -695,50 +870,73 @@ where
 }
 
 fn set_packaged_autostart(enabled: bool) -> Result<(), PlatformError> {
-    let task_id = HSTRING::from(MSIX_STARTUP_TASK_ID);
-    let task = StartupTask::GetAsync(&task_id)
-        .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?
-        .join()
-        .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
-
-    if enabled {
-        let state = task
-            .RequestEnableAsync()
+    run_on_winrt_mta(move || {
+        let task_id = HSTRING::from(MSIX_STARTUP_TASK_ID);
+        let task = StartupTask::GetAsync(&task_id)
             .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?
             .join()
             .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
-        match state {
-            StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy => Ok(()),
-            StartupTaskState::DisabledByUser => Err(PlatformError::SystemMetrics(
-                "Startup is disabled by user in Windows Startup Apps settings".to_string(),
-            )),
-            StartupTaskState::DisabledByPolicy => Err(PlatformError::SystemMetrics(
-                "Startup is disabled by Windows group policy".to_string(),
-            )),
-            _ => Err(PlatformError::SystemMetrics(
-                "Windows did not enable the startup task".to_string(),
-            )),
+
+        if enabled {
+            let state = task
+                .RequestEnableAsync()
+                .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?
+                .join()
+                .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+            match state {
+                StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy => Ok(()),
+                StartupTaskState::DisabledByUser => Err(PlatformError::SystemMetrics(
+                    "Startup is disabled by user in Windows Startup Apps settings".to_string(),
+                )),
+                StartupTaskState::DisabledByPolicy => Err(PlatformError::SystemMetrics(
+                    "Startup is disabled by Windows group policy".to_string(),
+                )),
+                _ => Err(PlatformError::SystemMetrics(
+                    "Windows did not enable the startup task".to_string(),
+                )),
+            }
+        } else {
+            task.Disable()
+                .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+            Ok(())
         }
-    } else {
-        task.Disable()
-            .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
-        Ok(())
-    }
+    })
 }
 
 fn is_packaged_autostart_enabled() -> Result<bool, PlatformError> {
-    let task_id = HSTRING::from(MSIX_STARTUP_TASK_ID);
-    let task = StartupTask::GetAsync(&task_id)
-        .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?
-        .join()
-        .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
-    let state = task
-        .State()
-        .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
-    Ok(matches!(
-        state,
-        StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy
-    ))
+    run_on_winrt_mta(|| {
+        let task_id = HSTRING::from(MSIX_STARTUP_TASK_ID);
+        let task = StartupTask::GetAsync(&task_id)
+            .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?
+            .join()
+            .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+        let state = task
+            .State()
+            .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+        Ok(matches!(
+            state,
+            StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy
+        ))
+    })
+}
+
+pub fn remove_hkcu_run_autostart() -> Result<(), PlatformError> {
+    let Some(key) = RegKeyHandle::open_hkcu_run(KEY_SET_VALUE)? else {
+        return Ok(());
+    };
+    let value_name = wide_z(AUTOSTART_VALUE_NAME);
+    // SAFETY: `key.0` is an open HKCU Run key with `KEY_SET_VALUE` and `value_name` is
+    // NUL-terminated UTF-16.
+    let status: WIN32_ERROR =
+        unsafe { RegDeleteValueW(key.0, PCWSTR::from_raw(value_name.as_ptr())) };
+    if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND {
+        Ok(())
+    } else {
+        Err(PlatformError::SystemMetrics(format!(
+            "failed to remove HKCU Run autostart value (win32 error {})",
+            status.0
+        )))
+    }
 }
 
 struct RegKeyHandle(HKEY);

@@ -1,6 +1,8 @@
 use std::collections::{HashMap, VecDeque};
 #[cfg(not(windows))]
 use std::path::Path;
+#[cfg(not(windows))]
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ra_core::{
@@ -15,8 +17,8 @@ mod win32;
 #[cfg(windows)]
 pub use win32::{
     focus_existing_window, format_autostart_command, is_autostart_enabled, is_packaged_msix,
-    is_startup_task_activation, set_autostart, show_leak_toast, PowerSessionHandle,
-    PowerSessionMonitor, SingleInstanceGuard,
+    is_startup_task_activation, pick_csv_save_path, remove_hkcu_run_autostart, set_autostart,
+    show_leak_toast, PowerSessionHandle, PowerSessionMonitor, SingleInstanceGuard,
 };
 
 #[cfg(not(windows))]
@@ -40,6 +42,16 @@ pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), PlatformError
 #[cfg(not(windows))]
 pub fn is_autostart_enabled() -> Result<bool, PlatformError> {
     Ok(false)
+}
+
+#[cfg(not(windows))]
+pub fn remove_hkcu_run_autostart() -> Result<(), PlatformError> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn pick_csv_save_path(_default_filename: &str) -> Result<Option<PathBuf>, PlatformError> {
+    Ok(None)
 }
 
 #[cfg(not(windows))]
