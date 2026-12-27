@@ -22,6 +22,17 @@
       content="Tells you what's slowing your PC down. Never changes anything without asking. Local-only Windows memory advisor with zero telemetry."
     />
     <meta property="og:url" content="https://dta563.github.io/Tidemark/" />
+    <meta property="og:image" content="https://dta563.github.io/Tidemark/og-card.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Tidemark Deep-Water Instrument Waterline preview — local-only Windows memory leak advisor" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Tidemark — Windows Memory Leak Advisor" />
+    <meta
+      name="twitter:description"
+      content="Watches Windows commit memory over time and tells you what's slowing your PC down in plain English. Zero telemetry, open source."
+    />
+    <meta name="twitter:image" content="https://dta563.github.io/Tidemark/og-card.png" />
     <link rel="stylesheet" href="styles.css" />
     <script type="application/ld+json">
       {
@@ -30,11 +41,28 @@
           {
             "@type": "SoftwareApplication",
             "name": "Tidemark",
+            "alternateName": "Tidemark Memory Advisor",
             "operatingSystem": "Windows 10, Windows 11",
+            "softwareRequirements": "Windows 10 (2004 / 19041+) or Windows 11, x64",
             "applicationCategory": "UtilitiesApplication",
-            "softwareVersion": "0.1.0",
+            "softwareVersion": "0.1.2",
             "description": "Tells you what's slowing your PC down. Never changes anything without asking. A local, zero-telemetry Windows memory leak advisor.",
+            "url": "https://dta563.github.io/Tidemark/",
+            "installUrl": "https://apps.microsoft.com/detail/9PLLDZL4ZLJ3",
             "downloadUrl": "https://github.com/DTA563/Tidemark/releases",
+            "codeRepository": "https://github.com/DTA563/Tidemark",
+            "image": "https://dta563.github.io/Tidemark/og-card.png",
+            "isAccessibleForFree": true,
+            "permissions": "Standard user only; no admin elevation; zero network requests",
+            "featureList": [
+              "Plain-English Pulse memory status sentence",
+              "System Waterline commit chart with high-water mark and interactive scrubbing",
+              "Real-history per-app commit sparklines grouped by path and publisher",
+              "Theil-Sen sustained background leak detection",
+              "Commit-limit / pagefile squeeze advisor",
+              "Silent system tray startup and native Windows toast notifications",
+              "Zero telemetry, local SQLite storage, CSV export, and one-click wipe"
+            ],
             "license": "https://github.com/DTA563/Tidemark/blob/main/LICENSE-MIT",
             "author": {
               "@type": "Person",
@@ -62,7 +90,7 @@
                 "name": "Why might Windows SmartScreen warn on early GitHub releases?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "SmartScreen builds reputation per file hash and signer over time. Early unsigned or newly published binaries on GitHub Releases can trigger a reputation prompt. Every release publishes SHA-256 checksums and a CycloneDX SBOM, and signed Microsoft Store and winget packages launch with v1.0."
+                  "text": "SmartScreen builds reputation per file hash and signer over time. Early unsigned or newly published binaries on GitHub Releases can trigger a reputation prompt. Every release publishes SHA-256 checksums and a CycloneDX SBOM, and signed packages are available on the Microsoft Store."
                 }
               },
               {
@@ -107,34 +135,41 @@
             fill="none"
             aria-hidden="true"
           >
+            <defs>
+              <clipPath id="hero-mark-clip">
+                <circle cx="16" cy="16" r="12" />
+              </clipPath>
+            </defs>
             <circle cx="16" cy="16" r="13.4" fill="#070B10" stroke="#2AA89E" stroke-width="2.2" />
-            <line
-              x1="16"
-              y1="5"
-              x2="16"
-              y2="27"
-              stroke="#7C919B"
-              stroke-width="1.2"
-              stroke-dasharray="2 2"
-              opacity="0.45"
-            />
-            <line
-              class="mark-hwm"
-              x1="6.5"
-              y1="10.8"
-              x2="25.5"
-              y2="10.8"
-              stroke-width="1.4"
-              stroke-dasharray="2.5 2"
-              stroke-linecap="round"
-            />
-            <polygon points="16,6.4 20.4,10.8 16,15.2 11.6,10.8" fill="#F2B14C" />
-            <path
-              class="mark-wave"
-              d="M6.2 21.2C10.2 18.4 13.6 22.8 18.4 20C21.6 18.2 23.8 19.4 25.8 20.6"
-              stroke-width="2.5"
-              stroke-linecap="round"
-            />
+            <g clip-path="url(#hero-mark-clip)">
+              <line
+                x1="16"
+                y1="5"
+                x2="16"
+                y2="27"
+                stroke="#7C919B"
+                stroke-width="1.2"
+                stroke-dasharray="2 2"
+                opacity="0.45"
+              />
+              <line
+                class="mark-hwm"
+                x1="6.5"
+                y1="10.8"
+                x2="25.5"
+                y2="10.8"
+                stroke-width="1.4"
+                stroke-dasharray="2.5 2"
+                stroke-linecap="round"
+              />
+              <polygon points="16,6.4 20.4,10.8 16,15.2 11.6,10.8" fill="#F2B14C" />
+              <path
+                class="mark-wave mark-wave-flow"
+                d="M0 21C4 19.2 8 19.2 12 21C16 22.8 20 22.8 24 21C28 19.2 32 19.2 36 21C40 22.8 44 22.8 48 21C52 19.2 56 19.2 60 21"
+                stroke-width="2.5"
+                stroke-linecap="round"
+              />
+            </g>
           </svg>
           <span>Tidemark</span>
         </a>
@@ -142,6 +177,7 @@
         <nav aria-label="Primary navigation">
           <ul class="nav-list">
             <li><a class="nav-link" href="#how-it-works">How it works</a></li>
+            <li><a class="nav-link" href="guide.html">Guide</a></li>
             <li><a class="nav-link" href="#trust">Trust &amp; privacy</a></li>
             <li><a class="nav-link" href="#faq">Q&amp;A</a></li>
             <li><a class="nav-link" href="privacy.html">Privacy</a></li>
@@ -166,25 +202,35 @@
             </p>
 
             <div class="cta-group">
-              <a
-                class="btn-primary"
-                href="https://github.com/DTA563/Tidemark/releases"
-                rel="noopener noreferrer"
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <path
-                    d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-                <span>Download on GitHub Releases</span>
-              </a>
+              <div class="cta-row" style="margin-top: 0">
+                <a
+                  class="btn-primary"
+                  href="https://apps.microsoft.com/detail/9PLLDZL4ZLJ3"
+                  rel="noopener noreferrer"
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path
+                      d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span>Get it from Microsoft Store</span>
+                </a>
+                <a
+                  class="btn-secondary"
+                  href="https://github.com/DTA563/Tidemark/releases"
+                  rel="noopener noreferrer"
+                >
+                  <span>GitHub Releases (NSIS / ZIP)</span>
+                </a>
+              </div>
               <p class="cta-note">
-                Per-user Windows installer with SHA-256 checksums and SBOM. Microsoft Store &amp;
-                <code class="inline-code">winget</code> launch with signed v1.0.
+                Signed on the Microsoft Store. Direct GitHub Releases ship per-user installer +
+                portable ZIP with SHA-256 checksums and SBOM (<code class="inline-code">winget</code>
+                manifest PR pending).
               </p>
             </div>
 
@@ -285,10 +331,13 @@
                   High-water 15.2 GB
                 </text>
                 <path
+                  class="hero-area-fade"
                   d="M12,118 L74,114 L136,106 L198,101 L260,92 L322,84 L384,74 L446,65 L508,54 L570,44 L628,36 L628,138 L12,138 Z"
                   fill="url(#waterline-fill)"
                 />
                 <path
+                  class="hero-waterline-draw"
+                  pathLength="1"
                   d="M12,118 L74,114 L136,106 L198,101 L260,92 L322,84 L384,74 L446,65 L508,54 L570,44 L628,36"
                   fill="none"
                   stroke="#3DD6C6"
@@ -296,6 +345,16 @@
                   stroke-linecap="round"
                   stroke-linejoin="round"
                 />
+                <circle
+                  class="hero-beacon-ring"
+                  cx="628"
+                  cy="36"
+                  r="4"
+                  fill="none"
+                  stroke="#3DD6C6"
+                  stroke-width="1.5"
+                />
+                <circle cx="628" cy="36" r="3.6" fill="#3DD6C6" />
               </svg>
               <div class="axis-row mono">
                 <span>6h ago · 11.4 GB</span>
@@ -456,6 +515,23 @@
               </p>
             </article>
           </div>
+
+          <div class="solid-card verify-strip" aria-label="Verify Tidemark in 10 seconds">
+            <h3 class="card-title" style="margin-bottom: 0">Verify in 10 seconds</h3>
+            <div class="verify-links">
+              <a href="https://github.com/DTA563/Tidemark/blob/main/deny.toml" rel="noopener noreferrer">
+                Network crate ban (deny.toml)
+              </a>
+              <a href="https://github.com/DTA563/Tidemark/blob/main/SECURITY.md" rel="noopener noreferrer">
+                Security &amp; signing policy
+              </a>
+              <a href="https://apps.microsoft.com/detail/9PLLDZL4ZLJ3" rel="noopener noreferrer">
+                Microsoft Store listing
+              </a>
+              <a href="guide.html">Memory leak guide &amp; tool comparison</a>
+            </div>
+            <pre class="code-block"><code>Get-FileHash .\Tidemark_0.1.2_x64-setup.exe -Algorithm SHA256</code></pre>
+          </div>
         </div>
       </section>
 
@@ -508,8 +584,7 @@
                   SmartScreen evaluates downloads by per-file reputation and signer history. Early
                   or newly published installers on GitHub Releases can show a reputation prompt
                   until reputation builds. Every release includes SHA-256 checksums and an SBOM,
-                  and signed Microsoft Store and <code class="inline-code">winget</code> packages
-                  launch with v1.0.
+                  and signed packages are available on the Microsoft Store.
                 </p>
               </div>
             </details>
@@ -623,6 +698,8 @@
                 Security
               </a>
             </li>
+            <li><a class="footer-link" href="guide.html">Guide</a></li>
+            <li><a class="footer-link" href="llms.txt">llms.txt</a></li>
             <li><a class="footer-link" href="privacy.html">Privacy Policy</a></li>
             <li><a class="footer-link" href="terms.html">Terms</a></li>
           </ul>

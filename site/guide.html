@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>How to Find a Memory Leak on Windows 10 &amp; 11 — Tidemark Guide</title>
+    <meta
+      name="description"
+      content="Plain-English guide to finding slow memory leaks on Windows 10 &amp; 11, understanding Commit Charge vs. Working Set, fixing Out of Memory with free RAM, and comparing memory tools."
+    />
+    <link rel="canonical" href="https://dta563.github.io/Tidemark/guide.html" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none'%3E%3Ccircle cx='16' cy='16' r='13.4' fill='%23070B10' stroke='%233DD6C6' stroke-width='2.6'/%3E%3Cpolygon points='16,5.8 21.2,11 16,16.2 10.8,11' fill='%23F2B14C'/%3E%3Cpath d='M6.2 21.2C10.2 18.4 13.6 22.8 18.4 20C21.6 18.2 23.8 19.4 25.8 20.6' stroke='%233DD6C6' stroke-width='3.2' stroke-linecap='round'/%3E%3C/svg%3E"
+    />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="Tidemark" />
+    <meta property="og:title" content="How to Find a Memory Leak on Windows 10 &amp; 11 — Tidemark Guide" />
+    <meta
+      property="og:description"
+      content="Commit Charge vs. Working Set, why Out of Memory happens with free RAM, why RAM cleaners backfire, and an honest tool comparison."
+    />
+    <meta property="og:url" content="https://dta563.github.io/Tidemark/guide.html" />
+    <meta property="og:image" content="https://dta563.github.io/Tidemark/og-card.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Tidemark Deep-Water Instrument Waterline chart preview" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="How to Find a Memory Leak on Windows 10 &amp; 11 — Tidemark Guide" />
+    <meta
+      name="twitter:description"
+      content="Commit Charge vs. Working Set, pagefile commit-limit errors, and an objective Windows memory tool comparison."
+    />
+    <meta name="twitter:image" content="https://dta563.github.io/Tidemark/og-card.png" />
+    <link rel="stylesheet" href="styles.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "TechArticle",
+            "headline": "How to Find a Memory Leak on Windows 10 & 11 (Commit Charge vs. Working Set)",
+            "description": "A practical, plain-English guide to diagnosing slow memory leaks on Windows without admin rights or misleading RAM cleaners.",
+            "author": {
+              "@type": "Person",
+              "name": "David Abe"
+            },
+            "image": "https://dta563.github.io/Tidemark/og-card.png",
+            "mainEntityOfPage": "https://dta563.github.io/Tidemark/guide.html",
+            "dateModified": "2026-12-27"
+          },
+          {
+            "@type": "HowTo",
+            "name": "How to find a slow memory leak on Windows 10 or 11",
+            "description": "Diagnose sustained background memory growth without administrator rights or automatic app killers.",
+            "step": [
+              {
+                "@type": "HowToStep",
+                "name": "Track private commit bytes over hours, not a single snapshot",
+                "text": "Working set fluctuates freely when Windows trims pages. Watch private commit bytes (PrivateUsage) over 1–24 hours to see whether an app releases memory when idle."
+              },
+              {
+                "@type": "HowToStep",
+                "name": "Group multi-process apps together",
+                "text": "Browsers, IDEs, and Electron apps split memory across dozens of helper processes. Sum commit bytes per executable path and publisher to spot the real owner."
+              },
+              {
+                "@type": "HowToStep",
+                "name": "Rule out normal foreground work and sleep refaults",
+                "text": "Check whether growth happened while you were actively using the app or right after waking from sleep. True leaks climb steadily in the background without returning to baseline."
+              },
+              {
+                "@type": "HowToStep",
+                "name": "Restart the offending app (or check the Windows pagefile)",
+                "text": "Save your work and restart the flagged app. If Windows reports Out of memory while physical RAM is still free, verify that Virtual memory is set to Automatically manage paging file size."
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Why is my RAM usage high on Windows 11 even when apps are closed?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Windows caches recently used files in Standby RAM on purpose, and free RAM is wasted RAM. High standby cache is healthy. You only have a leak when private commit charge keeps climbing over hours and does not drop back down when your PC is idle."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Why does Windows say Out of Memory when I still have free RAM?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Windows enforces a system Commit Limit equal to physical RAM plus your pagefile. When apps reserve more virtual memory than that limit—common with a disabled or fixed tiny pagefile—allocations fail even while physical RAM sits unused."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Do RAM cleaners or memory boosters actually work on Windows?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No. Most RAM cleaners force Windows to flush cached working-set pages to disk, making your PC briefly show lower RAM numbers in Task Manager while actually making apps stutter as they reload data back from disk."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to main content</a>
+
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand-link" href="index.html">
+          <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <defs>
+              <clipPath id="guide-mark-clip">
+                <circle cx="16" cy="16" r="12" />
+              </clipPath>
+            </defs>
+            <circle cx="16" cy="16" r="13.4" fill="#070B10" stroke="#2AA89E" stroke-width="2.2" />
+            <g clip-path="url(#guide-mark-clip)">
+              <line x1="16" y1="5" x2="16" y2="27" stroke="#7C919B" stroke-width="1.2" stroke-dasharray="2 2" opacity="0.45" />
+              <line class="mark-hwm" x1="6.5" y1="10.8" x2="25.5" y2="10.8" stroke-width="1.4" stroke-dasharray="2.5 2" stroke-linecap="round" />
+              <polygon points="16,6.4 20.4,10.8 16,15.2 11.6,10.8" fill="#F2B14C" />
+              <path
+                class="mark-wave mark-wave-flow"
+                d="M0 21C4 19.2 8 19.2 12 21C16 22.8 20 22.8 24 21C28 19.2 32 19.2 36 21C40 22.8 44 22.8 48 21C52 19.2 56 19.2 60 21"
+                stroke-width="2.5"
+                stroke-linecap="round"
+              />
+            </g>
+          </svg>
+          <span>Tidemark</span>
+        </a>
+
+        <nav aria-label="Primary navigation">
+          <ul class="nav-list">
+            <li><a class="nav-link" href="index.html">Home</a></li>
+            <li><a class="nav-link" href="guide.html" aria-current="page">Guide</a></li>
+            <li><a class="nav-link" href="index.html#trust">Trust &amp; privacy</a></li>
+            <li><a class="nav-link" href="privacy.html">Privacy</a></li>
+            <li><a class="nav-link" href="terms.html">Terms</a></li>
+          </ul>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main" class="page-main">
+      <div class="container">
+        <article class="glass-panel prose-card">
+          <p class="section-kicker">Windows Memory Guide</p>
+          <h1>How to Find a Memory Leak on Windows 10 &amp; 11</h1>
+          <p>
+            Short, direct answers to the most common Windows memory questions—plus an honest
+            comparison of free diagnostic tools so you can pick the right one.
+          </p>
+
+          <h2>How do you detect a slow Windows memory leak without admin rights?</h2>
+          <p>
+            To find a slow memory leak on Windows 10 or 11 without administrator privileges, watch
+            each app's grouped <strong>private commit bytes</strong> over several hours rather than
+            checking a single Task Manager snapshot. A genuine leak climbs steadily while the app
+            sits idle in the background and never returns to its earlier baseline after work stops.
+          </p>
+
+          <h2>Commit Charge vs. Working Set: why Task Manager hides leaks</h2>
+          <p>
+            <strong>Working set</strong> is only the subset of memory currently sitting in physical
+            RAM. When memory gets busy, Windows trims inactive pages to disk—making a leaking app
+            look smaller in Task Manager. <strong>Commit bytes</strong> (<code class="inline-code">PrivateUsage</code>)
+            measure everything a process has promised to allocate, exposing slow leaks even under
+            memory pressure.
+          </p>
+
+          <h2>Why does Windows say &ldquo;Out of memory&rdquo; when RAM is still free?</h2>
+          <p>
+            Windows caps total virtual allocations at the <strong>Commit Limit</strong> (physical
+            RAM plus the pagefile). If a game, browser, or IDE reserves large blocks of memory
+            while your pagefile is disabled or fixed too small, Windows hits the Commit Limit and
+            throws out-of-memory errors even with gigabytes of free physical RAM. Enabling
+            <em>Automatically manage paging file size</em> usually resolves this immediately.
+          </p>
+
+          <h2>Do &ldquo;RAM Cleaner&rdquo; or &ldquo;Memory Booster&rdquo; apps work?</h2>
+          <p>
+            No. RAM cleaners force Windows to discard cached file pages and trim process working
+            sets so the usage number briefly drops in Task Manager. The moment you switch back to
+            your browser or editor, Windows has to reload that exact data from disk—causing
+            stutters and slower responsiveness instead of speeding anything up.
+          </p>
+
+          <h2>Comparison: Windows Memory Tools</h2>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Tool</th>
+                  <th scope="col">Best for</th>
+                  <th scope="col">Multi-process grouping</th>
+                  <th scope="col">Long-term leak trends</th>
+                  <th scope="col">Admin needed?</th>
+                  <th scope="col">Telemetry / modifies apps?</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Tidemark</strong></td>
+                  <td>Catching slow leaks in plain English from the tray</td>
+                  <td>Yes (path + publisher)</td>
+                  <td>Yes (1–90 day local SQLite)</td>
+                  <td>No</td>
+                  <td>Zero telemetry · read-only</td>
+                </tr>
+                <tr>
+                  <td><strong>Task Manager</strong></td>
+                  <td>Quick snapshot &amp; manual End Task</td>
+                  <td>Partial</td>
+                  <td>No (60 s graph only)</td>
+                  <td>No (basic)</td>
+                  <td>Windows OS · manual</td>
+                </tr>
+                <tr>
+                  <td><strong>Sysinternals RAMMap</strong></td>
+                  <td>One-time kernel &amp; page-pool breakdown</td>
+                  <td>No</td>
+                  <td>No</td>
+                  <td>Yes</td>
+                  <td>None · manual Empty menu</td>
+                </tr>
+                <tr>
+                  <td><strong>System Informer</strong></td>
+                  <td>Power-user process, handle &amp; kernel inspection</td>
+                  <td>No</td>
+                  <td>Short-term graphs</td>
+                  <td>Optional</td>
+                  <td>None · manual</td>
+                </tr>
+                <tr>
+                  <td><strong>RAM Cleaners</strong></td>
+                  <td>Not recommended (flushes useful cache)</td>
+                  <td>Rarely</td>
+                  <td>No</td>
+                  <td>Often yes</td>
+                  <td>Varies · trims working set</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="cta-row">
+            <a
+              class="btn-primary"
+              href="https://apps.microsoft.com/detail/9PLLDZL4ZLJ3"
+              rel="noopener noreferrer"
+            >
+              Get Tidemark from Microsoft Store
+            </a>
+            <a
+              class="btn-secondary"
+              href="https://github.com/DTA563/Tidemark/releases"
+              rel="noopener noreferrer"
+            >
+              Download on GitHub Releases
+            </a>
+          </div>
+        </article>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <p class="footer-meta">
+          Published by <strong>David Abe</strong> · Open source under MIT / Apache-2.0.
+        </p>
+        <nav aria-label="Footer navigation">
+          <ul class="footer-links">
+            <li><a class="footer-link" href="index.html">Home</a></li>
+            <li><a class="footer-link" href="llms.txt">llms.txt</a></li>
+            <li>
+              <a class="footer-link" href="https://github.com/DTA563/Tidemark" rel="noopener noreferrer">
+                GitHub
+              </a>
+            </li>
+            <li><a class="footer-link" href="privacy.html">Privacy Policy</a></li>
+            <li><a class="footer-link" href="terms.html">Terms</a></li>
+          </ul>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>

@@ -38,6 +38,10 @@ See [`PRIVACY.md`](PRIVACY.md) for full details and NDPA 2023 alignment.
 
 ## Installation
 
+### Microsoft Store (Available Now — Recommended)
+
+Install **Tidemark Memory Advisor** directly from the [Microsoft Store](https://apps.microsoft.com/detail/9PLLDZL4ZLJ3) (`9PLLDZL4ZLJ3`) — signed by Microsoft with automatic updates and native silent startup toggle.
+
 ### GitHub Releases (Available Now)
 
 Download the latest release from [GitHub Releases](https://github.com/DTA563/Tidemark/releases):
@@ -49,9 +53,15 @@ Always verify `SHA256SUMS.txt` before running a downloaded binary (see [`SECURIT
 
 Official signed Windows releases use free code signing provided by [SignPath.io](https://signpath.io), with a certificate by [SignPath Foundation](https://signpath.org) (pending enrollment; see our [`Code Signing Policy`](SECURITY.md#code-signing-policy)).
 
-### Microsoft Store & `winget` (Planned for Signed v1.0)
+### `winget` (Manifest Submitted)
 
-- **Microsoft Store (MSIX)** and **`winget` (`DTA563.Tidemark`)** distribution will launch once code signing and Store registration are finalized for signed `v1.0` (see [`docs/RELEASING.md`](docs/RELEASING.md)).
+- Package ID `DTA563.Tidemark` is submitted via [`microsoft/winget-pkgs#497319`](https://github.com/microsoft/winget-pkgs/pull/497319) and awaiting volunteer moderator review.
+
+### Website & Memory Leak Guide
+
+- Landing page: [https://dta563.github.io/Tidemark/](https://dta563.github.io/Tidemark/)
+- Plain-English guide & tool comparison: [https://dta563.github.io/Tidemark/guide.html](https://dta563.github.io/Tidemark/guide.html)
+- LLM / agent reference: [https://dta563.github.io/Tidemark/llms.txt](https://dta563.github.io/Tidemark/llms.txt)
 
 ---
 

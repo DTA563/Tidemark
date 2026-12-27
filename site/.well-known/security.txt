@@ -1,0 +1,5 @@
+Contact: https://github.com/DTA563/Tidemark/security/advisories/new
+Expires: 2027-12-31T23:59:59.000Z
+Preferred-Languages: en
+Canonical: https://dta563.github.io/Tidemark/.well-known/security.txt
+Policy: https://github.com/DTA563/Tidemark/blob/main/SECURITY.md

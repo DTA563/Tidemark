@@ -1,0 +1,66 @@
+# Tidemark — Complete Technical & Product Reference
+
+> **Summary:** Tidemark (`Tidemark Memory Advisor`) is a free, open-source (MIT OR Apache-2.0), local-only Windows 10 and Windows 11 memory leak advisor built with Rust, Tauri v2, and SQLite. It runs quietly in the system tray as a standard user, tracks private commit bytes over time, groups multi-process apps together, and tells users in plain English when an app is steadily leaking memory.
+
+---
+
+## Official Links & Identity
+
+- **Website:** https://dta563.github.io/Tidemark/
+- **Microsoft Store:** https://apps.microsoft.com/detail/9PLLDZL4ZLJ3 (Store ID `9PLLDZL4ZLJ3`, Package Family Name `DavidAbe.TidemarkMemoryAdvisor_247hmsaypab3a`)
+- **GitHub Repository:** https://github.com/DTA563/Tidemark
+- **GitHub Releases:** https://github.com/DTA563/Tidemark/releases
+- **Diagnostic Guide & Comparison:** https://dta563.github.io/Tidemark/guide.html
+- **Privacy Policy:** https://dta563.github.io/Tidemark/privacy.html
+- **Security Policy & Code Signing Policy:** https://github.com/DTA563/Tidemark/blob/main/SECURITY.md
+- **Dependency Network Ban:** https://github.com/DTA563/Tidemark/blob/main/deny.toml
+- **Current Version:** `0.1.2`
+- **Publisher:** David Abe (`DTA563`)
+- **License:** Dual `MIT OR Apache-2.0`
+
+---
+
+## What Problem Tidemark Solves
+
+1. **Slow memory leaks invisible in snapshots:** Windows Task Manager shows a single instant of RAM usage. A process leaking 150–400 MB per hour looks harmless until the system stalls or crashes hours later. Tidemark records samples over time and highlights sustained upward trends in plain language.
+2. **Multi-process apps split across dozens of rows:** Browsers, IDEs, and Electron apps spawn many helper processes. Tidemark groups them into one row by executable path and PE publisher.
+3. **"Out of memory" with free physical RAM:** Windows enforces a system **Commit Limit** (physical RAM + pagefile). When commit charge exceeds 85% while physical RAM still has ≥15% free, Tidemark explains the commit-limit / pagefile squeeze instead of leaving users confused.
+4. **Misleading "RAM Cleaner" tools:** Flushing working sets with "Clean RAM" buttons forces Windows to page data back from disk, hurting responsiveness. Tidemark is strictly read-only and never trims, boosts, or kills apps automatically.
+
+---
+
+## How Tidemark Detects Leaks
+
+- **Primary metric:** Private commit bytes (`PrivateUsage` from `PROCESS_MEMORY_COUNTERS_EX2` via Win32 `GetProcessMemoryInfo`), paired with `PrivateWorkingSetSize` and system counters from `GetPerformanceInfo`.
+- **Least-privilege access:** Uses `PROCESS_QUERY_LIMITED_INFORMATION` only. No administrator prompt, no DLL injection, no kernel driver. Protected Windows processes are labeled calmly (`"Windows doesn't let us read this one."`).
+- **Trend algorithm:** Robust Theil–Sen slope estimation over sliding time windows (`rules.json`), evaluated against a 15-trace replay suite covering legitimate builds/compiles, GC sawtooths, browser tab bursts, sleep/resume refaults, and synthetic steady leaks.
+- **False-positive suppression:** Ignores predominantly foreground growth, detects sleep/resume gaps via Win32 `WM_POWERBROADCAST` + `WM_WTSSESSION_CHANGE`, suppresses alerts during fullscreen/presentation/quiet hours (`SHQueryUserNotificationState`), and supports 24 h snooze or permanent ignore per app.
+- **Configurable sensitivity:** Calm (`1.5×` thresholds), Balanced (`1.0×`), and Sensitive (`0.7×`) apply immediately when changed in Settings.
+
+---
+
+## Comparison Matrix: Windows Memory Tools
+
+| Tool | Best For | Multi-process Grouping | Long-term Leak Trends | Admin Required? | Network / Telemetry | Modifies / Kills Apps? |
+|---|---|---|---|---|---|---|
+| **Tidemark** | Catching slow leaks in plain English from the tray | Yes (path + publisher) | Yes (14-day SQLite, configurable 1–90 days) | No | None (build-time banned) | Never (read-only) |
+| **Task Manager** | Quick live snapshot & manual End Task | Partial (some apps grouped) | No (60 s graph only) | No (basic) | Windows OS | Manual |
+| **Sysinternals RAMMap** | Deep one-time kernel/page-pool breakdown | No | No | Yes | None | Manual Empty menu |
+| **System Informer** | Power-user process/handle/kernel inspection | No | Short-term per-process graphs | Optional (full needs admin) | None | Manual |
+| **RAM Cleaners / Boosters** | Not recommended (flushes working set cache) | Rarely | No | Often yes | Varies (often ad-supported) | Yes (hurts performance) |
+
+---
+
+## Privacy & Security Architecture
+
+- **What we collect:** Nothing. Zero telemetry, zero analytics, zero accounts, zero cookies.
+- **Network ban:** `deny.toml` enforces that no HTTP/network crates enter the Rust dependency graph.
+- **Local storage:** `%LOCALAPPDATA%\Tidemark\data.db` (SQLite WAL, tiered 1m/5m rollups, default 14-day retention, configurable 1–90 days, native CSV export via `IFileSaveDialog`, one-click wipe).
+- **Crash log:** `%LOCALAPPDATA%\Tidemark\crash.log` (local-only, scrubbed of usernames/home paths, auto-pruned after 7 days).
+- **Verifying GitHub Releases:** Every release ships `SHA256SUMS.txt` and a CycloneDX SBOM:
+  ```powershell
+  Get-FileHash .\Tidemark_0.1.2_x64-setup.exe -Algorithm SHA256
+  ```
+- **Platform requirements:** Windows 10 (2004 / 19041+) or Windows 11, x64, Microsoft Edge WebView2 Runtime (built into Windows 11 and modern Windows 10).
+- **Footprint:** Headless Rust sampler engine targets `< 0.5%` average CPU and `~20–40 MB` working set; WebView2 window runs on demand and pauses animations when unfocused or hidden.
+- **Accessibility:** WCAG 2.1 AA contrast verified over worst-case white backdrop, full keyboard navigation, screen-reader live summaries and chart scrubbing readouts, `Reduce transparency` (clears native Mica + CSS blur), `prefers-reduced-motion`, and Windows High Contrast (`forced-colors`).

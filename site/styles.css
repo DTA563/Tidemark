@@ -153,6 +153,66 @@ a:hover {
   stroke: var(--tide);
 }
 
+.mark-wave-flow {
+  will-change: transform;
+  animation: site-wave-flow 7s linear infinite;
+}
+
+.hero-waterline-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  animation: site-line-draw 700ms var(--ease) both;
+}
+
+.hero-area-fade {
+  animation: site-fade-in 520ms var(--ease) 120ms both;
+}
+
+.hero-beacon-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: site-beacon-ping 2.8s var(--ease) infinite;
+}
+
+@keyframes site-wave-flow {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-24px, 0, 0);
+  }
+}
+
+@keyframes site-line-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes site-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes site-beacon-ping {
+  0% {
+    opacity: 0.6;
+    transform: scale(1);
+  }
+  75%,
+  100% {
+    opacity: 0;
+    transform: scale(2.4);
+  }
+}
+
 .nav-list {
   display: flex;
   flex-wrap: wrap;
@@ -246,6 +306,40 @@ a:hover {
   align-items: flex-start;
   gap: 0.875rem;
   margin-top: 1.75rem;
+}
+
+.cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+}
+
+.verify-strip {
+  margin-top: 1.25rem;
+  padding: 1.25rem 1.375rem;
+  display: grid;
+  gap: 0.875rem;
+}
+
+.verify-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  font-size: 0.9375rem;
+}
+
+.code-block {
+  margin: 0;
+  padding: 0.75rem 1rem;
+  border-radius: 10px;
+  background-color: var(--ink-0);
+  border: 1px solid var(--line);
+  color: var(--text-1);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  overflow-x: auto;
 }
 
 .btn-primary {
