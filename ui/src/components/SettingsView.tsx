@@ -1,8 +1,8 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Download, ShieldCheck, Trash2 } from "lucide-react";
+import { Download, FileText, ShieldCheck, Trash2 } from "lucide-react";
 import type { AppSettings, Sensitivity, SnoozedApp } from "../bindings";
-import { exportCsvFile, formatIpcError, isTauriRuntime } from "../lib/ipc";
+import { exportCsvFile, exportDiagnosticsFile, formatIpcError, isTauriRuntime } from "../lib/ipc";
 import { Dialog } from "./Dialog";
 import { EmptyState } from "./EmptyState";
 import { Segmented, type SegmentedOption } from "./Segmented";
@@ -37,7 +37,7 @@ export function SettingsView({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [statusNotice, setStatusNotice] = useState<StatusNotice | null>(null);
   const [busy, setBusy] = useState(false);
-  const [appVersion, setAppVersion] = useState("v0.1.2");
+  const [appVersion, setAppVersion] = useState("v0.1.3");
   const [retentionDraft, setRetentionDraft] = useState(String(settings.retentionDays));
   const retentionDraftRef = useRef(String(settings.retentionDays));
   const retentionDaysRef = useRef(settings.retentionDays);
@@ -177,6 +177,26 @@ export function SettingsView({
     }
   };
 
+  const handleExportDiagnostics = async () => {
+    setBusy(true);
+    try {
+      const savedPath = await exportDiagnosticsFile();
+      if (savedPath !== null) {
+        setStatusNotice({
+          kind: "info",
+          text: `Saved anonymized diagnostics to ${savedPath}.`,
+        });
+      }
+    } catch (err) {
+      setStatusNotice({
+        kind: "error",
+        text: formatIpcError(err, "Could not export diagnostics right now."),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleConfirmWipe = async () => {
     setBusy(true);
     try {
@@ -267,6 +287,21 @@ export function SettingsView({
             options={SENSITIVITY_OPTIONS}
             value={settings.sensitivity}
             onChange={(sensitivity) => void patchSettings({ sensitivity })}
+          />
+        </div>
+
+        <div className="mt-4 divide-y divide-[var(--line)] border-t border-[var(--line)]">
+          <Toggle
+            label="Quiet alert sound"
+            description="Play a gentle system chime once for high-confidence leak alerts."
+            checked={settings.alertSound}
+            onChange={(checked) => void patchSettings({ alertSound: checked })}
+          />
+          <Toggle
+            label="Weekly local summary"
+            description="Show one calm weekly notification with your peak memory level."
+            checked={settings.weeklyDigest}
+            onChange={(checked) => void patchSettings({ weeklyDigest: checked })}
           />
         </div>
 
@@ -364,6 +399,17 @@ export function SettingsView({
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Export CSV</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleExportDiagnostics()}
+            className="btn-tactile surface-solid instrument-transition inline-flex min-h-[36px] cursor-pointer items-center gap-2 px-4 py-2 text-xs font-medium hover:border-[var(--line-hi)] disabled:opacity-50"
+            style={{ color: "var(--text-1)" }}
+          >
+            <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Export diagnostics</span>
           </button>
 
           <button

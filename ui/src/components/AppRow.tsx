@@ -1,6 +1,6 @@
 import { ArrowDownRight, ArrowUpRight, ChevronRight, Lock, Minus, Waves } from "lucide-react";
 import type { AppGroup } from "../bindings";
-import { formatBytes } from "../lib/format";
+import { formatBytes, formatSignedBytes } from "../lib/format";
 import { TideSparkline } from "./TideSparkline";
 
 interface AppRowProps {
@@ -79,6 +79,13 @@ export function AppRow({ app, index = 0, expertMode, onSelect }: AppRowProps) {
           >
             <TrendIcon className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{trend.label}</span>
+            {app.access === "full" &&
+            app.delta1hBytes !== null &&
+            Math.abs(app.delta1hBytes) >= 32 * 1024 * 1024 ? (
+              <span className="tabular-nums" style={{ color: "var(--text-2)" }}>
+                · {formatSignedBytes(app.delta1hBytes)}
+              </span>
+            ) : null}
           </span>
         </div>
       </td>

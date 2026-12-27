@@ -11,7 +11,7 @@ import {
   Settings as SettingsIcon,
   SlidersHorizontal,
 } from "lucide-react";
-import type { AppGroup, AppSettings, LeakAlert, Pulse, SnoozedApp } from "./bindings";
+import type { AppGroup, AppSettings, LeakAlert, Pulse, SnoozedApp, StartupImpact } from "./bindings";
 import { AdvicePanel } from "./components/AdvicePanel";
 import { AlertToast } from "./components/AlertToast";
 import { AppDetailView } from "./components/AppDetailView";
@@ -21,6 +21,7 @@ import { EmptyState } from "./components/EmptyState";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { PulseSentence, pulseCopy } from "./components/PulseSentence";
 import { SettingsView } from "./components/SettingsView";
+import { StartupImpactPanel } from "./components/StartupImpactPanel";
 import { TitleBar } from "./components/TitleBar";
 import { TrayFlyout } from "./components/TrayFlyout";
 import { Waterline } from "./components/Waterline";
@@ -30,6 +31,7 @@ import {
   formatIpcError,
   getPulse,
   getSettings,
+  getStartupImpact,
   ignoreApp,
   isPaused,
   listAlerts,
@@ -59,6 +61,7 @@ export default function App() {
   const [alerts, setAlerts] = useState<LeakAlert[]>([]);
   const [dismissedToastIds, setDismissedToastIds] = useState<Set<string>>(() => new Set());
   const [snoozes, setSnoozes] = useState<SnoozedApp[]>([]);
+  const [startupImpact, setStartupImpact] = useState<StartupImpact | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const settingsRef = useRef<AppSettings | null>(null);
   const settingsVersionRef = useRef(0);
@@ -118,8 +121,13 @@ export default function App() {
   const loadSettingsAndSnoozes = useCallback(async () => {
     const startVersion = settingsVersionRef.current;
     try {
-      const [nextSettings, nextSnoozes] = await Promise.all([getSettings(), listSnoozes()]);
+      const [nextSettings, nextSnoozes, nextStartup] = await Promise.all([
+        getSettings(),
+        listSnoozes(),
+        getStartupImpact(),
+      ]);
       setSnoozes(nextSnoozes);
+      setStartupImpact(nextStartup);
       if (settingsVersionRef.current === startVersion) {
         settingsRef.current = nextSettings;
         setSettings(nextSettings);
@@ -246,6 +254,8 @@ export default function App() {
           expertMode: false,
           sensitivity: "balanced",
           retentionDays: 14,
+          alertSound: false,
+          weeklyDigest: false,
         };
         const next: AppSettings = { ...base, ...patchOrNext };
         settingsVersionRef.current += 1;
@@ -282,6 +292,8 @@ export default function App() {
         expertMode: false,
         sensitivity: "balanced",
         retentionDays: 14,
+        alertSound: false,
+        weeklyDigest: false,
       };
       await updateSettings({
         ...base,
@@ -607,6 +619,8 @@ export default function App() {
                       expertMode: false,
                       sensitivity: "balanced",
                       retentionDays: 14,
+                      alertSound: false,
+                      weeklyDigest: false,
                     }
                   }
                   snoozes={snoozes}
@@ -673,6 +687,8 @@ export default function App() {
                               expertMode: false,
                               sensitivity: "balanced",
                               retentionDays: 14,
+                              alertSound: false,
+                              weeklyDigest: false,
                             };
                             void updateSettings({ ...base, expertMode: !expertMode }).catch(() => {});
                           }}
@@ -800,6 +816,11 @@ export default function App() {
                       </div>
                     ) : null}
                   </section>
+
+                  <StartupImpactPanel
+                    impact={startupImpact}
+                    onInspectApp={handleInspectApp}
+                  />
                 </>
               )}
             </div>

@@ -305,6 +305,17 @@ test.describe("Healthy Home", () => {
     await expect(advisor).toContainText("90%");
     await expect(advisor).toContainText("Out of memory");
   });
+
+  test("Startup impact panel starts collapsed and expands to show startup entries", async ({ page }) => {
+    await openHome(page);
+    const panel = page.getByRole("region", { name: "Startup impact" });
+    await expect(panel).toBeVisible();
+    const toggle = panel.getByRole("button", { name: "Show" });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await toggle.click();
+    await expect(panel.getByRole("button", { name: "Hide" })).toHaveAttribute("aria-expanded", "true");
+    await expect(panel).toContainText("OneDrive");
+  });
 });
 
 // ------------------------------------------------------------- flagged state
@@ -348,6 +359,7 @@ test.describe("Flagged leak state", () => {
     await expect(page.getByText("High confidence")).toBeVisible();
     await expect(page.getByRole("img", { name: new RegExp(`${SLACK.replace(".", "\\.")} commit`) })).toBeVisible();
     await expect(page.getByText(/added .* over 2 h/)).toBeVisible();
+    await expect(page.getByTestId("app-personal-baseline")).toContainText("usual size");
 
     // Trace range switching.
     const range = page.getByRole("radiogroup", { name: "App trace time range" });
@@ -413,7 +425,7 @@ test.describe("Settings", () => {
   test("has exactly the four sections General, Alerts, Data, About", async ({ page }) => {
     await openSettings(page);
     await expect(page.locator("main section h2")).toHaveText(["General", "Alerts", "Data", "About"]);
-    await expect(page.getByRole("region", { name: "About" })).toContainText("v0.1.2");
+    await expect(page.getByRole("region", { name: "About" })).toContainText("v0.1.3");
     await expect(page.getByRole("region", { name: "About" })).toContainText("MIT / Apache-2.0");
     await expect(page.getByRole("region", { name: "About" })).toContainText("What we collect: nothing");
     await expect(page.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
@@ -479,6 +491,22 @@ test.describe("Settings", () => {
     const download = page.waitForEvent("download");
     await page.getByRole("button", { name: "Export CSV" }).click();
     expect((await download).suggestedFilename()).toBe("tidemark-history.csv");
+  });
+
+  test("Export diagnostics downloads anonymized report and alert toggles persist", async ({ page }) => {
+    await openSettings(page);
+    const sound = page.getByRole("switch", { name: "Quiet alert sound" });
+    const digest = page.getByRole("switch", { name: "Weekly local summary" });
+    await expect(sound).toHaveAttribute("aria-checked", "false");
+    await expect(digest).toHaveAttribute("aria-checked", "false");
+    await sound.click();
+    await digest.click();
+    await expect(sound).toHaveAttribute("aria-checked", "true");
+    await expect(digest).toHaveAttribute("aria-checked", "true");
+
+    const download = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Export diagnostics" }).click();
+    expect((await download).suggestedFilename()).toBe("tidemark-diagnostics.txt");
   });
 
   test("History length persists without requiring blur when navigating away", async ({ page }) => {
@@ -844,6 +872,7 @@ test.describe("Reference screenshots (1280x800)", () => {
   test("flagged home", async ({ page }) => {
     await openHome(page, FLAGGED);
     await expect(page.getByRole("status", { name: "Memory alert notification" })).toBeVisible();
+    await expect(groupedRows(page).filter({ hasText: SLACK })).toContainText("+450 MB");
     await shoot(page, "tidemark-flagged-home.png");
   });
 

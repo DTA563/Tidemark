@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  AppBaseline,
   AppGroup,
   AppHistory,
   AppSettings,
@@ -8,6 +9,7 @@ import type {
   LeakAlert,
   Pulse,
   SnoozedApp,
+  StartupImpact,
   SystemHistory,
 } from "../bindings";
 
@@ -44,6 +46,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   expertMode: false,
   sensitivity: "balanced",
   retentionDays: 14,
+  alertSound: false,
+  weeklyDigest: false,
 };
 
 const SETTINGS_STORAGE_KEY = "tidemark.mock.settings.v1";
@@ -128,6 +132,7 @@ const BASE_APPS: AppGroup[] = [
       2.42 * GB,
       2.40 * GB,
     ],
+    delta1hBytes: 40 * MB,
   },
   {
     key: "c:\\users\\user\\appdata\\local\\programs\\microsoft vs code\\code.exe",
@@ -140,6 +145,7 @@ const BASE_APPS: AppGroup[] = [
     protected: false,
     access: "full",
     sparkline: [1.28 * GB, 1.29 * GB, 1.31 * GB, 1.30 * GB, 1.29 * GB, 1.31 * GB, 1.30 * GB],
+    delta1hBytes: 18 * MB,
   },
   {
     key: MOCK_SLACK_KEY,
@@ -152,6 +158,7 @@ const BASE_APPS: AppGroup[] = [
     protected: false,
     access: "full",
     sparkline: [1.44 * GB, 1.45 * GB, 1.44 * GB, 1.46 * GB, 1.45 * GB, 1.45 * GB, 1.45 * GB],
+    delta1hBytes: 12 * MB,
   },
   {
     key: "c:\\program files\\nodejs\\node.exe",
@@ -164,6 +171,7 @@ const BASE_APPS: AppGroup[] = [
     protected: false,
     access: "full",
     sparkline: [750 * MB, 765 * MB, 758 * MB, 762 * MB, 756 * MB, 764 * MB, 760 * MB],
+    delta1hBytes: 8 * MB,
   },
   {
     key: "svchost.exe",
@@ -176,6 +184,7 @@ const BASE_APPS: AppGroup[] = [
     protected: true,
     access: "limited",
     sparkline: [],
+    delta1hBytes: null,
   },
   {
     key: "c:\\windows\\explorer.exe",
@@ -188,6 +197,7 @@ const BASE_APPS: AppGroup[] = [
     protected: false,
     access: "full",
     sparkline: [338 * MB, 341 * MB, 340 * MB, 339 * MB, 342 * MB, 340 * MB],
+    delta1hBytes: 0,
   },
   {
     key: "c:\\users\\user\\appdata\\local\\microsoft\\teams\\teams.exe",
@@ -200,6 +210,7 @@ const BASE_APPS: AppGroup[] = [
     protected: false,
     access: "full",
     sparkline: [610 * MB, 590 * MB, 575 * MB, 558 * MB, 540 * MB, 524 * MB, 510 * MB],
+    delta1hBytes: -140 * MB,
   },
 ];
 
@@ -238,7 +249,7 @@ export function createMockPulse(limit = 50): Pulse {
 
   const top = BASE_APPS.map((app) => {
     if (mockState.wiped) {
-      return { ...app, trend: "learning" as const, sparkline: [] };
+      return { ...app, trend: "learning" as const, sparkline: [], delta1hBytes: null };
     }
     if (alertedKeys.has(app.key)) {
       return {
@@ -253,6 +264,7 @@ export function createMockPulse(limit = 50): Pulse {
           1.33 * GB,
           1.45 * GB,
         ],
+        delta1hBytes: 450 * MB,
       };
     }
     return { ...app, sparkline: [...app.sparkline] };
@@ -521,6 +533,96 @@ export async function exportCsvFile(): Promise<string | null> {
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   return "tidemark-history.csv";
+}
+
+export async function exportDiagnosticsFile(): Promise<string | null> {
+  if (!isMockMode()) {
+    return invoke<string | null>("export_diagnostics_file");
+  }
+  const report = [
+    "Tidemark Anonymized Diagnostics Report",
+    "======================================",
+    "App version: v0.1.3",
+    "Package mode: Preview",
+    `Settings: sensitivity=${mockState.settings.sensitivity}, retentionDays=${mockState.settings.retentionDays}, alertSound=${mockState.settings.alertSound}, weeklyDigest=${mockState.settings.weeklyDigest}`,
+    "Recent Sanitized Crash Log: (none)",
+  ].join("\n");
+  const blob = new Blob([report], { type: "text/plain;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = "tidemark-diagnostics.txt";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return "tidemark-diagnostics.txt";
+}
+
+export async function getAppBaseline(appKey: string): Promise<AppBaseline | null> {
+  if (isMockMode()) {
+    if (mockState.wiped) return null;
+    if (appKey === MOCK_SLACK_KEY) {
+      return {
+        appKey,
+        typicalCommitBytes: 620 * MB,
+        sampleDays: 5,
+        sampleCount: 180,
+      };
+    }
+    return null;
+  }
+  return invoke<AppBaseline | null>("get_app_baseline", { appKey });
+}
+
+export async function getStartupImpact(): Promise<StartupImpact> {
+  if (isMockMode()) {
+    if (mockState.wiped) {
+      return {
+        entries: [],
+        runningCount: 0,
+        totalCommitBytes: 0,
+        totalPrivateWsBytes: 0,
+      };
+    }
+    const slack = BASE_APPS.find((a) => a.key === MOCK_SLACK_KEY)!;
+    const teams = BASE_APPS.find((a) => a.name === "Teams.exe")!;
+    return {
+      entries: [
+        {
+          name: "Slack",
+          exeName: "slack.exe",
+          source: "User startup",
+          running: true,
+          commitBytes: slack.commitBytes,
+          privateWsBytes: slack.privateWsBytes,
+          appKey: slack.key,
+        },
+        {
+          name: "Microsoft Teams",
+          exeName: "teams.exe",
+          source: "User startup",
+          running: true,
+          commitBytes: teams.commitBytes,
+          privateWsBytes: teams.privateWsBytes,
+          appKey: teams.key,
+        },
+        {
+          name: "OneDrive",
+          exeName: "onedrive.exe",
+          source: "Startup folder",
+          running: false,
+          commitBytes: 0,
+          privateWsBytes: 0,
+          appKey: null,
+        },
+      ],
+      runningCount: 2,
+      totalCommitBytes: slack.commitBytes + teams.commitBytes,
+      totalPrivateWsBytes: slack.privateWsBytes + teams.privateWsBytes,
+    };
+  }
+  return invoke<StartupImpact>("get_startup_impact");
 }
 
 export async function wipeData(): Promise<void> {

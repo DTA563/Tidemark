@@ -11,6 +11,7 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import type {
+  AppBaseline,
   AppGroup,
   AppHistory,
   Confidence,
@@ -18,7 +19,7 @@ import type {
   LeakAlert,
 } from "../bindings";
 import { formatBytes, formatDurationMinutes, formatSlopePerHour, formatTimeLabel } from "../lib/format";
-import { getHistory } from "../lib/ipc";
+import { getAppBaseline, getHistory } from "../lib/ipc";
 import { buildAppDiagnosticSummary, copyTextToClipboard } from "../lib/summary";
 import { EmptyState } from "./EmptyState";
 import { Segmented, type SegmentedOption } from "./Segmented";
@@ -60,6 +61,7 @@ export function AppDetailView({
 }: AppDetailViewProps) {
   const [range, setRange] = useState<DetailRange>("6h");
   const [history, setHistory] = useState<AppHistory | null>(null);
+  const [baseline, setBaseline] = useState<AppBaseline | null>(null);
   const [loading, setLoading] = useState(true);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -80,6 +82,20 @@ export function AppDetailView({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [onBack]);
+
+  useEffect(() => {
+    let active = true;
+    void getAppBaseline(app.key)
+      .then((res) => {
+        if (active) setBaseline(res);
+      })
+      .catch(() => {
+        if (active) setBaseline(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [app.key]);
 
   useEffect(() => {
     let active = true;
@@ -437,6 +453,22 @@ export function AppDetailView({
             ? "Steady private memory growth without releasing can eventually squeeze other open apps."
             : "Tidemark watches memory in the background and never closes apps on its own."}
         </p>
+
+        {baseline && baseline.typicalCommitBytes > 0 ? (
+          <p
+            className="tabular-nums mt-2 text-xs font-medium"
+            style={{ color: "var(--tide)" }}
+            data-testid="app-personal-baseline"
+          >
+            {(() => {
+              const ratio = app.commitBytes / baseline.typicalCommitBytes;
+              if (ratio >= 1.25) {
+                return `${ratio.toFixed(1)}× your usual size — normally ~${formatBytes(baseline.typicalCommitBytes)} across ${baseline.sampleDays} days.`;
+              }
+              return `Near your usual size — normally ~${formatBytes(baseline.typicalCommitBytes)} across ${baseline.sampleDays} days.`;
+            })()}
+          </p>
+        ) : null}
 
         {actionMessage ? (
           <p

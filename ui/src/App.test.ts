@@ -5,7 +5,7 @@ import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App, { pulseCopy } from "./App";
 import { isCommitSqueeze } from "./components/CommitSqueezeCard";
-import { formatBytes } from "./lib/format";
+import { formatBytes, formatSignedBytes } from "./lib/format";
 import {
   buildAppDiagnosticSummary,
   buildHomeDiagnosticSummary,
@@ -14,9 +14,11 @@ import { shouldSnapAnimatedNumber } from "./lib/useAnimatedNumber";
 import {
   clearSnooze,
   exportCsv,
+  getAppBaseline,
   getHistory,
   getPulse,
   getSettings,
+  getStartupImpact,
   getSystemHistory,
   ignoreApp,
   isPaused,
@@ -325,5 +327,20 @@ describe("Deep-water instrument UI", () => {
     window.matchMedia = vi.fn().mockReturnValue({ matches: true }) as unknown as typeof window.matchMedia;
     expect(shouldSnapAnimatedNumber()).toBe(true);
     window.matchMedia = origMatchMedia;
+
+    expect(formatSignedBytes(450 * 1024 * 1024)).toBe("+450 MB");
+    expect(formatSignedBytes(-140 * 1024 * 1024)).toBe("-140 MB");
+
+    const baseline = await getAppBaseline(slack.key);
+    expect(baseline).not.toBeNull();
+    expect(baseline?.sampleDays).toBeGreaterThanOrEqual(3);
+
+    const impact = await getStartupImpact();
+    expect(impact.runningCount).toBe(2);
+    expect(impact.entries.length).toBe(3);
+
+    const defaults = await getSettings();
+    expect(defaults.alertSound).toBe(false);
+    expect(defaults.weeklyDigest).toBe(false);
   });
 });

@@ -26,6 +26,12 @@ export function formatSlopePerHour(bytesPerHour: number): string {
   return `${sign}${formatBytes(abs)}/h`;
 }
 
+export function formatSignedBytes(bytes: number): string {
+  const abs = Math.abs(bytes);
+  const sign = bytes >= 0 ? "+" : "-";
+  return `${sign}${formatBytes(abs)}`;
+}
+
 export function formatDurationMinutes(minutes: number): string {
   if (!Number.isFinite(minutes) || minutes <= 0) {
     return "just now";
