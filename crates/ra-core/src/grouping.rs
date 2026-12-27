@@ -93,6 +93,7 @@ pub fn group_processes_detailed(samples: &[ProcessSample]) -> Vec<GroupedAppSnap
                     protected,
                     access: sample.access,
                     sparkline: Vec::new(),
+                    delta_1h_bytes: None,
                 },
                 exe_path: normalized_exe.clone(),
                 publisher: normalized_pub.clone(),

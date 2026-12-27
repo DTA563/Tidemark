@@ -2,4 +2,4 @@
 import type { AccessLevel } from "./AccessLevel";
 import type { AppTrend } from "./AppTrend";
 
-export type AppGroup = { key: string, name: string, procCount: number, commitBytes: number, privateWsBytes: number, trend: AppTrend, isForeground: boolean, protected: boolean, access: AccessLevel, sparkline: number[], };
+export type AppGroup = { key: string, name: string, procCount: number, commitBytes: number, privateWsBytes: number, trend: AppTrend, isForeground: boolean, protected: boolean, access: AccessLevel, sparkline: number[], delta1hBytes: number | null, };

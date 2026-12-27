@@ -17,8 +17,9 @@ mod win32;
 #[cfg(windows)]
 pub use win32::{
     focus_existing_window, format_autostart_command, is_autostart_enabled, is_packaged_msix,
-    is_startup_task_activation, pick_csv_save_path, remove_hkcu_run_autostart, set_autostart,
-    show_leak_toast, PowerSessionHandle, PowerSessionMonitor, SingleInstanceGuard,
+    is_startup_task_activation, list_user_startup_apps, pick_csv_save_path, pick_text_save_path,
+    play_quiet_chime, remove_hkcu_run_autostart, set_autostart, show_leak_toast,
+    PowerSessionHandle, PowerSessionMonitor, SingleInstanceGuard,
 };
 
 #[cfg(not(windows))]
@@ -52,6 +53,19 @@ pub fn remove_hkcu_run_autostart() -> Result<(), PlatformError> {
 #[cfg(not(windows))]
 pub fn pick_csv_save_path(_default_filename: &str) -> Result<Option<PathBuf>, PlatformError> {
     Ok(None)
+}
+
+#[cfg(not(windows))]
+pub fn pick_text_save_path(_default_filename: &str) -> Result<Option<PathBuf>, PlatformError> {
+    Ok(None)
+}
+
+#[cfg(not(windows))]
+pub fn play_quiet_chime() {}
+
+#[cfg(not(windows))]
+pub fn list_user_startup_apps() -> Vec<(String, String, String)> {
+    Vec::new()
 }
 
 #[cfg(not(windows))]
@@ -127,6 +141,10 @@ pub fn is_quiet_or_fullscreen() -> bool {
     {
         false
     }
+}
+
+pub fn os_version_string() -> String {
+    System::long_os_version().unwrap_or_else(|_| "Windows (version unavailable)".to_string())
 }
 
 pub struct WindowsProcessSource {

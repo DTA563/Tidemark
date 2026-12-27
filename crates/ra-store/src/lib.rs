@@ -1,10 +1,12 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ra_core::{
-    extract_app_name_from_key, format_unix_utc, AppSettings, Confidence, GroupedAppSnapshot,
-    HistoryPoint, LeakAlert, SnoozeMode, SnoozedApp, SystemHistoryPoint, SystemMemory,
+    extract_app_name_from_key, format_unix_utc, AppBaseline, AppSettings, Confidence,
+    GroupedAppSnapshot, HistoryPoint, LeakAlert, SnoozeMode, SnoozedApp, SystemHistoryPoint,
+    SystemMemory,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use thiserror::Error;
@@ -371,6 +373,123 @@ impl Store {
             .query_row("SELECT MIN(ts) FROM sys_sample", [], |row| row.get(0))
             .map_err(query_err)?;
         Ok(ts)
+    }
+
+    pub fn get_app_commit_baselines_1h(
+        &self,
+        since_unix_s: i64,
+        max_ts_unix_s: i64,
+    ) -> Result<HashMap<String, u64>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT a.key, s.commit_b
+                 FROM sample s
+                 INNER JOIN app a ON a.id = s.app_id
+                 WHERE s.ts >= ?1 AND s.ts <= ?2
+                 ORDER BY s.ts ASC",
+            )
+            .map_err(query_err)?;
+
+        let rows = stmt
+            .query_map(params![since_unix_s, max_ts_unix_s], |row| {
+                let key: String = row.get(0)?;
+                let commit_b: i64 = row.get(1)?;
+                Ok((key, i64_to_u64(commit_b)))
+            })
+            .map_err(query_err)?;
+
+        let mut baselines = HashMap::new();
+        for row in rows {
+            let (key, commit_bytes) = row.map_err(query_err)?;
+            baselines.entry(key).or_insert(commit_bytes);
+        }
+        Ok(baselines)
+    }
+
+    pub fn get_app_baseline(
+        &self,
+        app_key: &str,
+        since_unix_s: i64,
+        until_unix_s: i64,
+    ) -> Result<Option<AppBaseline>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT s.ts, s.commit_b
+                 FROM sample s
+                 INNER JOIN app a ON a.id = s.app_id
+                 WHERE a.key = ?1 AND s.ts >= ?2 AND s.ts <= ?3
+                 ORDER BY s.ts ASC",
+            )
+            .map_err(query_err)?;
+
+        let rows = stmt
+            .query_map(params![app_key, since_unix_s, until_unix_s], |row| {
+                let ts: i64 = row.get(0)?;
+                let commit_b: i64 = row.get(1)?;
+                Ok((ts, i64_to_u64(commit_b)))
+            })
+            .map_err(query_err)?;
+
+        let mut min_ts = i64::MAX;
+        let mut max_ts = i64::MIN;
+        let mut values = Vec::new();
+        for row in rows {
+            let (ts, commit_bytes) = row.map_err(query_err)?;
+            if ts < min_ts {
+                min_ts = ts;
+            }
+            if ts > max_ts {
+                max_ts = ts;
+            }
+            values.push(commit_bytes);
+        }
+
+        if values.len() < 20 || max_ts.saturating_sub(min_ts) < 3 * FIVE_MINUTE_TIER_SECS {
+            return Ok(None);
+        }
+
+        values.sort_unstable();
+        let mid = values.len() / 2;
+        let median = if values.len() % 2 == 1 {
+            values[mid]
+        } else {
+            values[mid - 1].saturating_add(values[mid]) / 2
+        };
+        let span_days = (max_ts.saturating_sub(min_ts) / FIVE_MINUTE_TIER_SECS).max(3);
+
+        Ok(Some(AppBaseline {
+            app_key: app_key.to_string(),
+            typical_commit_bytes: median,
+            sample_days: u32::try_from(span_days).unwrap_or(u32::MAX),
+            sample_count: u32::try_from(values.len()).unwrap_or(u32::MAX),
+        }))
+    }
+
+    pub fn get_setting_i64(&self, key: &str) -> Result<Option<i64>, StoreError> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM setting WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(query_err)?;
+        Ok(raw.and_then(|s| s.trim().parse::<i64>().ok()))
+    }
+
+    pub fn set_setting_i64(&mut self, key: &str, value: i64) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "INSERT INTO setting(key, value)
+                 VALUES(?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value.to_string()],
+            )
+            .map_err(query_err)?;
+        Ok(())
     }
 
     pub fn apply_retention(
@@ -1122,6 +1241,7 @@ mod tests {
                 protected: false,
                 access: AccessLevel::Full,
                 sparkline: Vec::new(),
+                delta_1h_bytes: None,
             },
             exe_path: Some(r"C:\Apps\demo.exe".to_string()),
             publisher: Some("Demo Inc.".to_string()),
@@ -1350,6 +1470,8 @@ mod tests {
             expert_mode: true,
             sensitivity: ra_core::Sensitivity::Sensitive,
             retention_days: 30,
+            alert_sound: true,
+            weekly_digest: true,
         };
         store.set_settings(&updated).expect("set settings");
         assert_eq!(store.get_settings().expect("read back settings"), updated);
@@ -1449,5 +1571,61 @@ mod tests {
         assert!(lines[2].starts_with("app,"));
         assert!(lines[2].contains("\"Demo, \"\"Quoted\"\" App\""));
         assert!(lines[2].contains(",2,1000,800,,,,"));
+    }
+
+    #[test]
+    fn computes_1h_baselines_3day_median_baseline_and_setting_i64() {
+        let mut store = Store::open_in_memory().expect("in-memory store");
+        let app_key = r"c:\apps\demo.exe|demo inc.";
+        let base_ts = 1_760_000_000_i64;
+
+        // Only 2 days of samples -> baseline must return None
+        let mut batches = Vec::new();
+        for i in 0..25_i64 {
+            batches.push(make_batch(
+                base_ts + i * 7_200,
+                (100 + i as u64) * 1024 * 1024,
+                50,
+                1,
+            ));
+        }
+        store.record_batches(&batches).expect("seed 2 days");
+        assert!(store
+            .get_app_baseline(app_key, base_ts, base_ts + 25 * 7_200)
+            .expect("baseline <3d")
+            .is_none());
+
+        // Add samples extending span beyond 3 full days (4 days total)
+        let mut extra = Vec::new();
+        for i in 25..49_i64 {
+            extra.push(make_batch(base_ts + i * 7_200, 200 * 1024 * 1024, 80, 1));
+        }
+        store.record_batches(&extra).expect("seed 4 days");
+
+        let baseline = store
+            .get_app_baseline(app_key, base_ts, base_ts + 49 * 7_200)
+            .expect("baseline >=3d")
+            .expect("expected Some baseline");
+        assert_eq!(baseline.app_key, app_key);
+        assert!(baseline.sample_days >= 3);
+        assert_eq!(baseline.sample_count, 49);
+        assert!(baseline.typical_commit_bytes >= 120 * 1024 * 1024);
+
+        let baselines_1h = store
+            .get_app_commit_baselines_1h(base_ts, base_ts + 3_600)
+            .expect("1h baselines");
+        assert_eq!(baselines_1h.get(app_key).copied(), Some(100 * 1024 * 1024));
+
+        assert_eq!(
+            store.get_setting_i64("last_weekly_digest_ts").expect("get"),
+            None
+        );
+        store
+            .set_setting_i64("last_weekly_digest_ts", base_ts)
+            .expect("set");
+        assert_eq!(
+            store.get_setting_i64("last_weekly_digest_ts").expect("get"),
+            Some(base_ts)
+        );
     }
 }

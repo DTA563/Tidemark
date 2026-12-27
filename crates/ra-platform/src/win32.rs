@@ -25,15 +25,16 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
 };
+use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::{
     GetPerformanceInfo, GetProcessMemoryInfo, PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS,
     PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2,
 };
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_EXPAND_SZ,
-    REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE,
+    REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::RemoteDesktop::{
     WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
@@ -52,7 +53,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
     GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowThreadProcessId, PostMessageW,
     PostQuitMessage, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow,
-    TranslateMessage, GWLP_USERDATA, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
+    TranslateMessage, GWLP_USERDATA, MB_OK, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
     PBT_APMSUSPEND, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_NCDESTROY, WM_POWERBROADCAST,
     WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
@@ -710,7 +711,19 @@ where
         .map_err(|_| PlatformError::SystemMetrics("WinRT worker thread panicked".to_string()))?
 }
 
-pub fn pick_csv_save_path(default_filename: &str) -> Result<Option<PathBuf>, PlatformError> {
+pub fn play_quiet_chime() {
+    // SAFETY: `MessageBeep(MB_OK)` plays the user's standard system alert chime and takes no pointers.
+    unsafe {
+        let _ = MessageBeep(MB_OK);
+    }
+}
+
+fn pick_save_path(
+    default_filename: &str,
+    filter_name: &'static str,
+    filter_spec: &'static str,
+    default_ext: &'static str,
+) -> Result<Option<PathBuf>, PlatformError> {
     let default_name = default_filename.to_string();
     let handle = thread::Builder::new()
         .name("tidemark-save-dialog".to_string())
@@ -732,10 +745,12 @@ pub fn pick_csv_save_path(default_filename: &str) -> Result<Option<PathBuf>, Pla
                     .SetOptions(flags)
                     .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
 
+                let filter_name_w = wide_z(filter_name);
+                let filter_spec_w = wide_z(filter_spec);
                 let filters = [
                     COMDLG_FILTERSPEC {
-                        pszName: w!("CSV files (*.csv)"),
-                        pszSpec: w!("*.csv"),
+                        pszName: PCWSTR::from_raw(filter_name_w.as_ptr()),
+                        pszSpec: PCWSTR::from_raw(filter_spec_w.as_ptr()),
                     },
                     COMDLG_FILTERSPEC {
                         pszName: w!("All files (*.*)"),
@@ -748,8 +763,9 @@ pub fn pick_csv_save_path(default_filename: &str) -> Result<Option<PathBuf>, Pla
                 dialog
                     .SetFileTypeIndex(1)
                     .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
+                let default_ext_w = wide_z(default_ext);
                 dialog
-                    .SetDefaultExtension(w!("csv"))
+                    .SetDefaultExtension(PCWSTR::from_raw(default_ext_w.as_ptr()))
                     .map_err(|err| PlatformError::SystemMetrics(err.to_string()))?;
 
                 let default_name_w = wide_z(&default_name);
@@ -785,6 +801,162 @@ pub fn pick_csv_save_path(default_filename: &str) -> Result<Option<PathBuf>, Pla
     handle.join().map_err(|_| {
         PlatformError::SystemMetrics("Save dialog worker thread panicked".to_string())
     })?
+}
+
+pub fn pick_csv_save_path(default_filename: &str) -> Result<Option<PathBuf>, PlatformError> {
+    pick_save_path(default_filename, "CSV files (*.csv)", "*.csv", "csv")
+}
+
+pub fn pick_text_save_path(default_filename: &str) -> Result<Option<PathBuf>, PlatformError> {
+    pick_save_path(default_filename, "Text files (*.txt)", "*.txt", "txt")
+}
+
+fn extract_exe_name_from_command(cmd: &str) -> Option<String> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let raw_target = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split('"').next()?
+    } else if let Some(exe_idx) = trimmed.to_ascii_lowercase().find(".exe") {
+        &trimmed[..exe_idx + 4]
+    } else {
+        trimmed.split_whitespace().next()?
+    };
+    let basename = raw_target
+        .rsplit(['\\', '/'])
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let lower = basename.to_ascii_lowercase();
+    if lower.ends_with(".lnk") || lower.ends_with(".cmd") || lower.ends_with(".bat") {
+        let stem = lower
+            .rsplit_once('.')
+            .map(|(head, _)| head)
+            .unwrap_or(&lower);
+        (!stem.is_empty()).then(|| stem.to_string())
+    } else {
+        Some(lower)
+    }
+}
+
+fn enum_run_key_entries(root: HKEY, source_label: &str) -> Vec<(String, String, String)> {
+    let subkey = wide_z(AUTOSTART_RUN_SUBKEY);
+    let mut key = HKEY::default();
+    // SAFETY: `root` is a predefined registry root key (`HKEY_CURRENT_USER` / `HKEY_LOCAL_MACHINE`),
+    // `subkey` is NUL-terminated UTF-16, and `key` is a valid out-parameter.
+    let status = unsafe {
+        RegOpenKeyExW(
+            root,
+            PCWSTR::from_raw(subkey.as_ptr()),
+            Some(0),
+            KEY_QUERY_VALUE,
+            &mut key,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Vec::new();
+    }
+    let key_guard = RegKeyHandle(key);
+    let mut entries = Vec::new();
+
+    for index in 0..512_u32 {
+        let mut name_buf = vec![0u16; 512];
+        let mut name_len = u32::try_from(name_buf.len()).unwrap_or(512);
+        let mut val_type = 0_u32;
+        let mut data_buf = vec![0u8; 2048];
+        let mut data_len = u32::try_from(data_buf.len()).unwrap_or(2048);
+
+        // SAFETY: `key_guard.0` is open with `KEY_QUERY_VALUE`; buffers and lengths match.
+        let enum_status = unsafe {
+            RegEnumValueW(
+                key_guard.0,
+                index,
+                Some(windows::core::PWSTR::from_raw(name_buf.as_mut_ptr())),
+                &mut name_len,
+                None,
+                Some(&mut val_type),
+                Some(data_buf.as_mut_ptr()),
+                Some(&mut data_len),
+            )
+        };
+        if enum_status != ERROR_SUCCESS {
+            break;
+        }
+        let vt = REG_VALUE_TYPE(val_type);
+        let valid_data_len = usize::try_from(data_len).unwrap_or(0).min(data_buf.len());
+        if (vt != REG_SZ && vt != REG_EXPAND_SZ) || valid_data_len == 0 {
+            continue;
+        }
+        let valid_name_len = usize::try_from(name_len).unwrap_or(0).min(name_buf.len());
+        let name = String::from_utf16_lossy(&name_buf[..valid_name_len])
+            .trim()
+            .to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let Some(cmd) = decode_reg_sz_bytes(&data_buf[..valid_data_len]) else {
+            continue;
+        };
+        let Some(exe_name) = extract_exe_name_from_command(&cmd) else {
+            continue;
+        };
+        entries.push((name, exe_name, source_label.to_string()));
+    }
+
+    entries
+}
+
+pub fn list_user_startup_apps() -> Vec<(String, String, String)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+
+    for (name, exe, source) in enum_run_key_entries(HKEY_CURRENT_USER, "User startup") {
+        if seen.insert(exe.clone()) {
+            out.push((name, exe, source));
+        }
+    }
+    for (name, exe, source) in enum_run_key_entries(HKEY_LOCAL_MACHINE, "Windows startup") {
+        if seen.insert(exe.clone()) {
+            out.push((name, exe, source));
+        }
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let startup_dir = PathBuf::from(appdata)
+            .join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs")
+            .join("Startup");
+        if let Ok(read_dir) = std::fs::read_dir(startup_dir) {
+            for item in read_dir.flatten() {
+                let path = item.path();
+                let ext = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_default();
+                if !matches!(ext.as_str(), "lnk" | "exe" | "cmd" | "bat") {
+                    continue;
+                }
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let display = stem.trim().to_string();
+                let key = display.to_ascii_lowercase();
+                if !display.is_empty() && seen.insert(key.clone()) {
+                    let exe_name = if ext == "exe" {
+                        format!("{key}.exe")
+                    } else {
+                        key
+                    };
+                    out.push((display, exe_name, "Startup folder".to_string()));
+                }
+            }
+        }
+    }
+
+    out
 }
 
 pub fn is_packaged_msix() -> bool {
@@ -1206,5 +1378,25 @@ mod tests {
     fn is_startup_task_activation_returns_false_when_unpacked() {
         assert!(!is_packaged_msix());
         assert!(!is_startup_task_activation());
+    }
+
+    #[test]
+    fn extracts_exe_names_from_startup_commands() {
+        assert_eq!(
+            extract_exe_name_from_command(
+                r#""C:\Program Files\Discord\Discord.exe" --start-minimized"#
+            )
+            .as_deref(),
+            Some("discord.exe")
+        );
+        assert_eq!(
+            extract_exe_name_from_command(r"C:\Tools\Helper.exe /silent").as_deref(),
+            Some("helper.exe")
+        );
+        assert_eq!(
+            extract_exe_name_from_command(r"C:\Users\dev\OneDrive.lnk").as_deref(),
+            Some("onedrive")
+        );
+        assert_eq!(extract_exe_name_from_command("   "), None);
     }
 }

@@ -1,4 +1,5 @@
 export type { AccessLevel } from "./AccessLevel";
+export type { AppBaseline } from "./AppBaseline";
 export type { AppGroup } from "./AppGroup";
 export type { AppHistory } from "./AppHistory";
 export type { AppSettings } from "./AppSettings";
@@ -12,6 +13,8 @@ export type { PulseLevel } from "./PulseLevel";
 export type { Sensitivity } from "./Sensitivity";
 export type { SnoozeMode } from "./SnoozeMode";
 export type { SnoozedApp } from "./SnoozedApp";
+export type { StartupEntry } from "./StartupEntry";
+export type { StartupImpact } from "./StartupImpact";
 export type { SystemHistory } from "./SystemHistory";
 export type { SystemHistoryPoint } from "./SystemHistoryPoint";
 export type { SystemMemory } from "./SystemMemory";

@@ -37,6 +37,9 @@ pub struct AppGroup {
     #[serde(default)]
     #[ts(type = "number[]")]
     pub sparkline: Vec<u64>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub delta_1h_bytes: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -226,6 +229,8 @@ pub struct AppSettings {
     pub expert_mode: bool,
     pub sensitivity: Sensitivity,
     pub retention_days: u32,
+    pub alert_sound: bool,
+    pub weekly_digest: bool,
 }
 
 impl Default for AppSettings {
@@ -237,8 +242,48 @@ impl Default for AppSettings {
             expert_mode: false,
             sensitivity: Sensitivity::Balanced,
             retention_days: 14,
+            alert_sound: false,
+            weekly_digest: false,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct AppBaseline {
+    pub app_key: String,
+    #[ts(type = "number")]
+    pub typical_commit_bytes: u64,
+    pub sample_days: u32,
+    pub sample_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct StartupEntry {
+    pub name: String,
+    pub exe_name: String,
+    pub source: String,
+    pub running: bool,
+    #[ts(type = "number")]
+    pub commit_bytes: u64,
+    #[ts(type = "number")]
+    pub private_ws_bytes: u64,
+    pub app_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct StartupImpact {
+    pub entries: Vec<StartupEntry>,
+    pub running_count: u32,
+    #[ts(type = "number")]
+    pub total_commit_bytes: u64,
+    #[ts(type = "number")]
+    pub total_private_ws_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

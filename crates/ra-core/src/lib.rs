@@ -13,9 +13,10 @@ pub use leak::{
     evaluate_app_series, should_suppress, LeakEvaluation, LeakSample, SuppressionContext,
 };
 pub use model::{
-    AccessLevel, AppGroup, AppHistory, AppSettings, AppTrend, Confidence, GroupedAppSnapshot,
-    HistoryPoint, HistoryRange, LeakAlert, ProcessSample, Pulse, PulseLevel, Sensitivity,
-    SnoozeMode, SnoozedApp, SystemHistory, SystemHistoryPoint, SystemMemory, SystemSnapshot,
+    AccessLevel, AppBaseline, AppGroup, AppHistory, AppSettings, AppTrend, Confidence,
+    GroupedAppSnapshot, HistoryPoint, HistoryRange, LeakAlert, ProcessSample, Pulse, PulseLevel,
+    Sensitivity, SnoozeMode, SnoozedApp, StartupEntry, StartupImpact, SystemHistory,
+    SystemHistoryPoint, SystemMemory, SystemSnapshot,
 };
 pub use replay::{
     parse_trace_csv, replay_trace_csv, AppReplayOutcome, ReplayError, ReplayMetrics, TraceRow,
@@ -224,11 +225,15 @@ mod tests {
         AppHistory::export_all(&cfg).expect("AppHistory bindings should export");
         SystemHistory::export_all(&cfg).expect("SystemHistory bindings should export");
         AppSettings::export_all(&cfg).expect("AppSettings bindings should export");
+        AppBaseline::export_all(&cfg).expect("AppBaseline bindings should export");
+        StartupEntry::export_all(&cfg).expect("StartupEntry bindings should export");
+        StartupImpact::export_all(&cfg).expect("StartupImpact bindings should export");
         SnoozeMode::export_all(&cfg).expect("SnoozeMode bindings should export");
         SnoozedApp::export_all(&cfg).expect("SnoozedApp bindings should export");
 
         let barrel = [
             "export type { AccessLevel } from \"./AccessLevel\";",
+            "export type { AppBaseline } from \"./AppBaseline\";",
             "export type { AppGroup } from \"./AppGroup\";",
             "export type { AppHistory } from \"./AppHistory\";",
             "export type { AppSettings } from \"./AppSettings\";",
@@ -242,6 +247,8 @@ mod tests {
             "export type { Sensitivity } from \"./Sensitivity\";",
             "export type { SnoozeMode } from \"./SnoozeMode\";",
             "export type { SnoozedApp } from \"./SnoozedApp\";",
+            "export type { StartupEntry } from \"./StartupEntry\";",
+            "export type { StartupImpact } from \"./StartupImpact\";",
             "export type { SystemHistory } from \"./SystemHistory\";",
             "export type { SystemHistoryPoint } from \"./SystemHistoryPoint\";",
             "export type { SystemMemory } from \"./SystemMemory\";",
