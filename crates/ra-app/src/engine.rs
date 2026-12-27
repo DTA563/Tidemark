@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 
 use ra_core::{
     build_pulse_with_analysis, evaluate_app_series, format_unix_utc, group_processes_detailed,
-    AppHistory, AppSettings, AppTrend, GroupedAppSnapshot, HistoryPoint, HistoryRange, LeakAlert,
-    LeakSample, PlatformError, ProcessSource, Pulse, RuleError, RuleSet, Sensitivity, SnoozeMode,
-    SnoozedApp, SuppressionContext, SystemHistory, SystemHistoryPoint, SystemSnapshot,
+    AccessLevel, AppBaseline, AppHistory, AppSettings, AppTrend, GroupedAppSnapshot, HistoryPoint,
+    HistoryRange, LeakAlert, LeakSample, PlatformError, ProcessSource, Pulse, RuleError, RuleSet,
+    Sensitivity, SnoozeMode, SnoozedApp, StartupEntry, StartupImpact, SuppressionContext,
+    SystemHistory, SystemHistoryPoint, SystemSnapshot,
 };
 use ra_platform::{
     is_quiet_or_fullscreen, PowerSessionHandle, PowerSessionMonitor, WindowsProcessSource,
@@ -71,12 +72,34 @@ fn record_sparkline_observations(sparklines: &mut SparklineHistory, batch: &Snap
     }
 }
 
-fn attach_sparklines(pulse: &mut Pulse, sparklines: &SparklineHistory) {
+fn attach_derived_metrics(
+    pulse: &mut Pulse,
+    sparklines: &SparklineHistory,
+    baselines_1h: &HashMap<String, u64>,
+) {
     for group in &mut pulse.top {
         if let Some(points) = sparklines.get(&group.key) {
             group.sparkline = points.iter().copied().collect();
         }
+        if group.access == AccessLevel::Full {
+            group.delta_1h_bytes = baselines_1h.get(&group.key).map(|&base| {
+                let current = i64::try_from(group.commit_bytes).unwrap_or(i64::MAX);
+                let prev = i64::try_from(base).unwrap_or(i64::MAX);
+                current.saturating_sub(prev)
+            });
+        } else {
+            group.delta_1h_bytes = None;
+        }
     }
+}
+
+fn load_baselines_1h(store: &Store, now_unix_s: i64) -> HashMap<String, u64> {
+    store
+        .get_app_commit_baselines_1h(
+            now_unix_s.saturating_sub(3_600),
+            now_unix_s.saturating_sub(600),
+        )
+        .unwrap_or_default()
 }
 
 fn seed_sparklines_from_store(
@@ -151,6 +174,7 @@ pub struct Engine {
     base_rules: Arc<RuleSet>,
     fg_history: Arc<Mutex<ForegroundHistory>>,
     sparklines: Arc<Mutex<SparklineHistory>>,
+    baselines_1h: Arc<Mutex<HashMap<String, u64>>>,
     _power_monitor: Option<PowerSessionMonitor>,
     sampler_thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -479,6 +503,7 @@ impl Engine {
         record_foreground_observations(&mut initial_fg_history, &initial_batch, cutoff);
         let initial_sparklines =
             seed_sparklines_from_store(&writer_store, initial_snapshot.ts_unix_s, &initial_batch);
+        let initial_baselines_1h = load_baselines_1h(&writer_store, initial_snapshot.ts_unix_s);
 
         let (trends, active_alerts, has_baseline) = evaluate_and_persist_rules(
             initial_snapshot.ts_unix_s,
@@ -498,7 +523,11 @@ impl Engine {
             &active_alerts,
             has_baseline,
         );
-        attach_sparklines(&mut initial_pulse, &initial_sparklines);
+        attach_derived_metrics(
+            &mut initial_pulse,
+            &initial_sparklines,
+            &initial_baselines_1h,
+        );
 
         let latest = Arc::new(RwLock::new(LatestSnapshotState {
             last_snapshot: initial_snapshot.clone(),
@@ -517,6 +546,7 @@ impl Engine {
         let settings_state = Arc::new(RwLock::new(initial_settings));
         let fg_history = Arc::new(Mutex::new(initial_fg_history));
         let sparklines = Arc::new(Mutex::new(initial_sparklines));
+        let baselines_1h = Arc::new(Mutex::new(initial_baselines_1h));
 
         let thread_latest = Arc::clone(&latest);
         let thread_gate = Arc::clone(&writer_gate);
@@ -527,6 +557,7 @@ impl Engine {
         let thread_rules = Arc::clone(&base_rules);
         let thread_fg_history = Arc::clone(&fg_history);
         let thread_sparklines = Arc::clone(&sparklines);
+        let thread_baselines_1h = Arc::clone(&baselines_1h);
         let initial_ts = initial_snapshot.ts_unix_s;
         let flush_threshold = flush_every_ticks.max(1);
 
@@ -539,6 +570,7 @@ impl Engine {
                     thread_rules,
                     thread_fg_history,
                     thread_sparklines,
+                    thread_baselines_1h,
                     thread_latest,
                     thread_gate,
                     thread_wipe_epoch,
@@ -566,6 +598,7 @@ impl Engine {
             base_rules,
             fg_history,
             sparklines,
+            baselines_1h,
             _power_monitor: power_monitor,
             sampler_thread: Mutex::new(Some(handle)),
         })
@@ -578,6 +611,7 @@ impl Engine {
         base_rules: Arc<RuleSet>,
         fg_history: Arc<Mutex<ForegroundHistory>>,
         sparklines: Arc<Mutex<SparklineHistory>>,
+        baselines_1h: Arc<Mutex<HashMap<String, u64>>>,
         latest: Arc<RwLock<LatestSnapshotState>>,
         writer_gate: Arc<Mutex<()>>,
         wipe_epoch: Arc<AtomicU64>,
@@ -639,6 +673,9 @@ impl Engine {
                 if let Ok(mut sp) = sparklines.lock() {
                     sp.clear();
                 }
+                if let Ok(mut b1h) = baselines_1h.lock() {
+                    b1h.clear();
+                }
                 known_alert_ids.clear();
                 tick_count = 0;
                 seen_wipe_epoch = pre_sample_epoch;
@@ -664,6 +701,9 @@ impl Engine {
                 }
                 if let Ok(mut sp) = sparklines.lock() {
                     sp.clear();
+                }
+                if let Ok(mut b1h) = baselines_1h.lock() {
+                    b1h.clear();
                 }
                 known_alert_ids.clear();
                 tick_count = 0;
@@ -703,8 +743,8 @@ impl Engine {
                     &guard.active_alerts,
                     guard.has_baseline,
                 );
-                if let Ok(sp) = sparklines.lock() {
-                    attach_sparklines(&mut pulse, &sp);
+                if let (Ok(sp), Ok(b1h)) = (sparklines.lock(), baselines_1h.lock()) {
+                    attach_derived_metrics(&mut pulse, &sp, &b1h);
                 }
                 guard.last_snapshot = snapshot.clone();
                 guard.pulse = pulse.clone();
@@ -721,6 +761,11 @@ impl Engine {
             if tick_count >= flush_every_ticks {
                 if flush_pending_batches(&latest, &mut writer_store).is_ok() {
                     tick_count = 0;
+
+                    let fresh_b1h = load_baselines_1h(&writer_store, snapshot.ts_unix_s);
+                    if let Ok(mut b1h) = baselines_1h.lock() {
+                        *b1h = fresh_b1h;
+                    }
 
                     let (trends, active_alerts, has_baseline) = {
                         let fg_snapshot = fg_history
@@ -752,8 +797,8 @@ impl Engine {
                             &active_alerts,
                             has_baseline,
                         );
-                        if let Ok(sp) = sparklines.lock() {
-                            attach_sparklines(&mut pulse, &sp);
+                        if let (Ok(sp), Ok(b1h)) = (sparklines.lock(), baselines_1h.lock()) {
+                            attach_derived_metrics(&mut pulse, &sp, &b1h);
                         }
                         guard.trends = trends;
                         guard.active_alerts = active_alerts;
@@ -863,8 +908,8 @@ impl Engine {
             &guard.active_alerts,
             guard.has_baseline,
         );
-        if let Ok(sp) = self.sparklines.lock() {
-            attach_sparklines(&mut pulse, &sp);
+        if let (Ok(sp), Ok(b1h)) = (self.sparklines.lock(), self.baselines_1h.lock()) {
+            attach_derived_metrics(&mut pulse, &sp, &b1h);
         }
         guard.pulse = pulse;
         guard.high_water_commit = next_hw;
@@ -1072,8 +1117,8 @@ impl Engine {
                 &active_alerts,
                 has_baseline,
             );
-            if let Ok(sp) = self.sparklines.lock() {
-                attach_sparklines(&mut pulse, &sp);
+            if let (Ok(sp), Ok(b1h)) = (self.sparklines.lock(), self.baselines_1h.lock()) {
+                attach_derived_metrics(&mut pulse, &sp, &b1h);
             }
             guard.trends = trends;
             guard.active_alerts = active_alerts;
@@ -1084,6 +1129,151 @@ impl Engine {
 
         let _ = previous;
         Ok(())
+    }
+
+    pub fn app_baseline(&self, app_key: &str) -> Result<Option<AppBaseline>, String> {
+        let now_unix_s = self
+            .latest
+            .read()
+            .map_err(|_| "memory sampler state is temporarily unavailable".to_string())?
+            .last_snapshot
+            .ts_unix_s;
+        let since_unix_s = now_unix_s.saturating_sub(14 * 86_400);
+        let store = self
+            .reader_store
+            .lock()
+            .map_err(|_| "history database is temporarily unavailable".to_string())?;
+        store
+            .get_app_baseline(app_key, since_unix_s, now_unix_s)
+            .map_err(|err| err.to_string())
+    }
+
+    pub fn startup_impact(&self) -> Result<StartupImpact, String> {
+        let raw_entries = ra_platform::list_user_startup_apps();
+        let top = self
+            .latest
+            .read()
+            .map_err(|_| "memory sampler state is temporarily unavailable".to_string())?
+            .pulse
+            .top
+            .clone();
+
+        let mut entries = Vec::with_capacity(raw_entries.len());
+        let mut running_count = 0_u32;
+        let mut total_commit_bytes = 0_u64;
+        let mut total_private_ws_bytes = 0_u64;
+
+        for (name, exe_name, source) in raw_entries {
+            let exe_lower = exe_name.to_ascii_lowercase();
+            let exe_stem = exe_lower.strip_suffix(".exe").unwrap_or(&exe_lower);
+            let matched = top.iter().find(|group| {
+                let g_lower = group.name.to_ascii_lowercase();
+                let g_stem = g_lower.strip_suffix(".exe").unwrap_or(&g_lower);
+                g_lower == exe_lower || g_stem == exe_stem
+            });
+
+            if let Some(group) = matched {
+                running_count = running_count.saturating_add(1);
+                total_commit_bytes = total_commit_bytes.saturating_add(group.commit_bytes);
+                total_private_ws_bytes =
+                    total_private_ws_bytes.saturating_add(group.private_ws_bytes);
+                entries.push(StartupEntry {
+                    name,
+                    exe_name,
+                    source,
+                    running: true,
+                    commit_bytes: group.commit_bytes,
+                    private_ws_bytes: group.private_ws_bytes,
+                    app_key: Some(group.key.clone()),
+                });
+            } else {
+                entries.push(StartupEntry {
+                    name,
+                    exe_name,
+                    source,
+                    running: false,
+                    commit_bytes: 0,
+                    private_ws_bytes: 0,
+                    app_key: None,
+                });
+            }
+        }
+
+        entries.sort_by(|a, b| {
+            b.running
+                .cmp(&a.running)
+                .then_with(|| b.commit_bytes.cmp(&a.commit_bytes))
+                .then_with(|| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                })
+        });
+
+        Ok(StartupImpact {
+            entries,
+            running_count,
+            total_commit_bytes,
+            total_private_ws_bytes,
+        })
+    }
+
+    pub fn check_weekly_digest(&self) -> Result<Option<(u64, usize)>, String> {
+        let enabled = self
+            .settings_state
+            .read()
+            .map(|guard| guard.weekly_digest)
+            .unwrap_or(false);
+        if !enabled {
+            return Ok(None);
+        }
+
+        let now_unix_s = self
+            .latest
+            .read()
+            .map_err(|_| "memory sampler state is temporarily unavailable".to_string())?
+            .last_snapshot
+            .ts_unix_s;
+        let week_secs = 7 * 86_400_i64;
+        let _gate = self
+            .writer_gate
+            .lock()
+            .map_err(|_| "memory sampler is temporarily unavailable".to_string())?;
+        let mut store = self
+            .reader_store
+            .lock()
+            .map_err(|_| "history database is temporarily unavailable".to_string())?;
+
+        let Some(first_ts) = store
+            .earliest_system_sample_ts()
+            .map_err(|err| err.to_string())?
+        else {
+            return Ok(None);
+        };
+        if now_unix_s.saturating_sub(first_ts) < week_secs {
+            return Ok(None);
+        }
+        if let Some(last_ts) = store
+            .get_setting_i64("last_weekly_digest_ts")
+            .map_err(|err| err.to_string())?
+        {
+            if now_unix_s.saturating_sub(last_ts) < week_secs {
+                return Ok(None);
+            }
+        }
+
+        let since = now_unix_s.saturating_sub(week_secs);
+        let peak_7d = store
+            .latest_high_water_commit(since)
+            .map_err(|err| err.to_string())?;
+        let alerts_7d = store
+            .count_alerts_since(since)
+            .map_err(|err| err.to_string())?;
+        store
+            .set_setting_i64("last_weekly_digest_ts", now_unix_s)
+            .map_err(|err| err.to_string())?;
+
+        Ok(Some((peak_7d, alerts_7d)))
     }
 
     pub fn export_csv(&self) -> Result<String, String> {
@@ -1116,6 +1306,9 @@ impl Engine {
         }
         if let Ok(mut sp) = self.sparklines.lock() {
             sp.clear();
+        }
+        if let Ok(mut b1h) = self.baselines_1h.lock() {
+            b1h.clear();
         }
 
         let mut guard = self

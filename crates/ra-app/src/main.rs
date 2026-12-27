@@ -12,8 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{resolve_db_path, Engine, EventSink, DEFAULT_TOP_LIMIT, MAX_TOP_LIMIT};
 use ra_core::{
-    format_unix_utc, AppHistory, AppSettings, HistoryRange, LeakAlert, Pulse, PulseLevel,
-    SnoozedApp, SystemHistory,
+    format_unix_utc, AppBaseline, AppHistory, AppSettings, Confidence, HistoryRange, LeakAlert,
+    Pulse, PulseLevel, SnoozedApp, StartupImpact, SystemHistory,
 };
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -199,6 +199,29 @@ impl EventSink for DeferredTauriEventSink {
             TrayVisualMode::Healthy
         };
         set_tray_visual_mode(&app, mode);
+        if !ra_platform::is_quiet_or_fullscreen() {
+            if let Some(engine) = app.try_state::<Engine>() {
+                if let Ok(Some((peak_commit, alert_count))) = engine.check_weekly_digest() {
+                    let body = if alert_count == 0 {
+                        format!(
+                            "All quiet this week — peak commit {}.",
+                            format_growth_label(peak_commit)
+                        )
+                    } else {
+                        format!(
+                            "{alert_count} memory climb{} flagged this week — peak commit {}.",
+                            if alert_count == 1 { "" } else { "s" },
+                            format_growth_label(peak_commit)
+                        )
+                    };
+                    let app_for_click = app.clone();
+                    let _ =
+                        ra_platform::show_leak_toast("Tidemark weekly summary", &body, move || {
+                            show_main_window(&app_for_click);
+                        });
+                }
+            }
+        }
         self.emit_if_main_visible(&app, "pulse", pulse);
     }
 
@@ -211,18 +234,29 @@ impl EventSink for DeferredTauriEventSink {
             .get_webview_window("main")
             .and_then(|window| window.is_visible().ok())
             == Some(true);
+        let quiet = ra_platform::is_quiet_or_fullscreen();
+        let should_notify = if quiet {
+            false
+        } else {
+            self.notified_alert_ids
+                .lock()
+                .map(|mut notified| notified.insert(alert.id.clone()))
+                .unwrap_or(false)
+        };
+        if should_notify && alert.confidence == Confidence::High {
+            let play_sound = app
+                .try_state::<Engine>()
+                .and_then(|engine| engine.get_settings().ok())
+                .map(|s| s.alert_sound)
+                .unwrap_or(false);
+            if play_sound {
+                ra_platform::play_quiet_chime();
+            }
+        }
         if main_visible {
             self.emit_if_main_visible(&app, "alert", alert);
             return;
         }
-        if ra_platform::is_quiet_or_fullscreen() {
-            return;
-        }
-        let should_notify = self
-            .notified_alert_ids
-            .lock()
-            .map(|mut notified| notified.insert(alert.id.clone()))
-            .unwrap_or(false);
         if !should_notify {
             return;
         }
@@ -750,6 +784,140 @@ async fn export_csv_file(app: AppHandle) -> Result<Option<String>, String> {
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
+fn build_anonymized_diagnostics(
+    app_version: &str,
+    os_version: &str,
+    packaged_msix: bool,
+    settings: &AppSettings,
+    pulse: &Pulse,
+    active_alert_count: usize,
+    raw_crash_log: Option<&str>,
+) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let _ = writeln!(out, "Tidemark Anonymized Diagnostics Report");
+    let _ = writeln!(out, "======================================");
+    let _ = writeln!(out, "App version: v{app_version}");
+    let _ = writeln!(
+        out,
+        "Package mode: {}",
+        if packaged_msix { "MSIX" } else { "Unpackaged" }
+    );
+    let _ = writeln!(out, "OS: {}", scrub_user_home_paths(os_version));
+    let _ = writeln!(out, "Timestamp (UTC): {}", pulse.ts);
+    let _ = writeln!(out);
+    let _ = writeln!(out, "Settings:");
+    let _ = writeln!(out, "  startWithWindows: {}", settings.start_with_windows);
+    let _ = writeln!(
+        out,
+        "  reduceTransparency: {}",
+        settings.reduce_transparency
+    );
+    let _ = writeln!(out, "  expertMode: {}", settings.expert_mode);
+    let _ = writeln!(out, "  sensitivity: {:?}", settings.sensitivity);
+    let _ = writeln!(out, "  retentionDays: {}", settings.retention_days);
+    let _ = writeln!(out, "  alertSound: {}", settings.alert_sound);
+    let _ = writeln!(out, "  weeklyDigest: {}", settings.weekly_digest);
+    let _ = writeln!(out);
+    let _ = writeln!(out, "System Memory:");
+    let _ = writeln!(
+        out,
+        "  physical: total={}B avail={}B",
+        pulse.system.phys_total, pulse.system.phys_avail
+    );
+    let _ = writeln!(
+        out,
+        "  commit: total={}B limit={}B high_water={}B",
+        pulse.system.commit_total, pulse.system.commit_limit, pulse.system.high_water_commit
+    );
+    let _ = writeln!(out, "  activeAlerts: {active_alert_count}");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "Top Grouped Apps (basenames only — no paths or usernames):"
+    );
+    for app in pulse.top.iter().take(10) {
+        let base_name = app.name.rsplit(['\\', '/']).next().unwrap_or(&app.name);
+        let _ = writeln!(
+            out,
+            "  - {} (procs={}, trend={:?}, mem={}B, commit={}B, delta1h={:?})",
+            scrub_user_home_paths(base_name),
+            app.proc_count,
+            app.trend,
+            app.private_ws_bytes,
+            app.commit_bytes,
+            app.delta_1h_bytes
+        );
+    }
+    let _ = writeln!(out);
+    let _ = writeln!(out, "Recent Sanitized Crash Log (last 20 lines):");
+    match raw_crash_log {
+        Some(content) if !content.trim().is_empty() => {
+            let lines: Vec<&str> = content.lines().collect();
+            let start = lines.len().saturating_sub(20);
+            for line in &lines[start..] {
+                let _ = writeln!(out, "  {}", scrub_user_home_paths(line));
+            }
+        }
+        _ => {
+            let _ = writeln!(out, "  (none)");
+        }
+    }
+    out
+}
+
+#[tauri::command]
+fn get_app_baseline(
+    state: tauri::State<'_, Engine>,
+    app_key: String,
+) -> Result<Option<AppBaseline>, String> {
+    let validated_key = validate_app_key(&app_key)?;
+    state.app_baseline(&validated_key)
+}
+
+#[tauri::command]
+fn get_startup_impact(state: tauri::State<'_, Engine>) -> Result<StartupImpact, String> {
+    state.startup_impact()
+}
+
+#[tauri::command]
+async fn export_diagnostics_file(app: AppHandle) -> Result<Option<String>, String> {
+    let report = {
+        let engine = app
+            .try_state::<Engine>()
+            .ok_or_else(|| "memory engine is temporarily unavailable".to_string())?;
+        let settings = engine.get_settings()?;
+        let pulse = engine.pulse(DEFAULT_TOP_LIMIT)?;
+        let active_alerts = engine.list_alerts()?.len();
+        let crash_log = fs::read_to_string(resolve_crash_log_path()).ok();
+        let os_version = ra_platform::os_version_string();
+        build_anonymized_diagnostics(
+            env!("CARGO_PKG_VERSION"),
+            &os_version,
+            ra_platform::is_packaged_msix(),
+            &settings,
+            &pulse,
+            active_alerts,
+            crash_log.as_deref(),
+        )
+    };
+
+    let picked = tauri::async_runtime::spawn_blocking(|| {
+        ra_platform::pick_text_save_path("tidemark-diagnostics.txt")
+    })
+    .await
+    .map_err(|err| format!("Failed to open save dialog: {err}"))?
+    .map_err(|err| err.to_string())?;
+
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+
+    fs::write(&path, report).map_err(|err| format!("Failed to write diagnostics report: {err}"))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
 #[tauri::command]
 fn wipe_data(app: AppHandle, state: tauri::State<'_, Engine>) -> Result<(), String> {
     state.wipe_data()?;
@@ -932,6 +1100,9 @@ fn main() {
             set_settings,
             export_csv,
             export_csv_file,
+            export_diagnostics_file,
+            get_app_baseline,
+            get_startup_impact,
             wipe_data,
             set_paused,
             pause_for_minutes,
@@ -1239,6 +1410,8 @@ mod tests {
             expert_mode: true,
             sensitivity: ra_core::Sensitivity::Calm,
             retention_days: 30,
+            alert_sound: false,
+            weekly_digest: false,
         };
         engine.set_settings(updated.clone()).expect("set settings");
         assert_eq!(engine.get_settings().expect("read settings"), updated);
@@ -1730,6 +1903,125 @@ mod tests {
             sink.paused.lock().expect("paused events").contains(&false),
             "expected timed pause expiry to emit paused=false"
         );
+        engine.shutdown();
+    }
+
+    #[test]
+    fn builds_anonymized_diagnostics_without_usernames_or_paths() {
+        let mb = 1024 * 1024_u64;
+        let pulse = Pulse {
+            ts: "2026-12-27T00:00:00Z".to_string(),
+            sentence: "Plenty of room.".to_string(),
+            level: PulseLevel::Ok,
+            system: SystemMemory {
+                phys_total: 16_000 * mb,
+                phys_avail: 8_000 * mb,
+                commit_total: 9_000 * mb,
+                commit_limit: 24_000 * mb,
+                high_water_commit: 9_500 * mb,
+            },
+            top: vec![ra_core::AppGroup {
+                key: r"c:\users\david\appdata\local\demo.exe".to_string(),
+                name: "demo.exe".to_string(),
+                proc_count: 2,
+                commit_bytes: 500 * mb,
+                private_ws_bytes: 400 * mb,
+                trend: AppTrend::Steady,
+                is_foreground: false,
+                protected: false,
+                access: AccessLevel::Full,
+                sparkline: Vec::new(),
+                delta_1h_bytes: Some(50 * mb as i64),
+            }],
+        };
+        let report = build_anonymized_diagnostics(
+            "0.1.3",
+            "Windows 11 Pro",
+            true,
+            &AppSettings::default(),
+            &pulse,
+            0,
+            Some(r"[2026-12-27T00:00:00Z] PANIC at main.rs:1:1: C:\Users\david\data.db"),
+        );
+        assert!(report.contains("v0.1.3"));
+        assert!(report.contains("MSIX"));
+        assert!(report.contains("demo.exe"));
+        assert!(!report.contains("david"));
+        assert!(!report.contains("appdata"));
+        assert!(report.contains("<redacted>"));
+    }
+
+    #[test]
+    fn engine_computes_1h_delta_and_gates_weekly_digest() {
+        let temp = TempDbDir::new("delta_digest");
+        let mb = 1024 * 1024_u64;
+        let now = 1_760_800_000_i64;
+        let app_key = r"c:\apps\borderline.exe|demo inc.";
+
+        {
+            let mut store = ra_store::Store::open(&temp.path).expect("open store");
+            let mut batches = Vec::new();
+            // Seed 8-day-old sample for weekly digest eligibility + 30m-old sample for 1h delta.
+            for (ts, commit) in [(now - 8 * 86_400, 150 * mb), (now - 1_800, 200 * mb)] {
+                batches.push(ra_store::SnapshotBatch {
+                    ts_unix_s: ts,
+                    system: SystemMemory {
+                        phys_total: 16_000 * mb,
+                        phys_avail: 8_000 * mb,
+                        commit_total: commit,
+                        commit_limit: 24_000 * mb,
+                        high_water_commit: commit,
+                    },
+                    apps: ra_core::group_processes_detailed(&[ProcessSample {
+                        pid: 100,
+                        name: "borderline.exe".to_string(),
+                        exe_path: Some(r"C:\Apps\borderline.exe".to_string()),
+                        publisher: Some("Demo Inc.".to_string()),
+                        commit_bytes: commit,
+                        private_ws_bytes: commit,
+                        is_foreground: false,
+                        access: AccessLevel::Full,
+                    }]),
+                });
+            }
+            store.record_batches(&batches).expect("seed");
+        }
+
+        let engine = Engine::start_with_source(
+            FixedSnapshotSource {
+                ts_unix_s: now,
+                commit_bytes: 450 * mb,
+            },
+            &temp.path,
+            Duration::from_secs(60),
+            10,
+        )
+        .expect("engine");
+
+        let pulse = engine.pulse(10).expect("pulse");
+        let app = pulse
+            .top
+            .iter()
+            .find(|g| g.key == app_key)
+            .expect("borderline app");
+        assert_eq!(app.delta_1h_bytes, Some((250 * mb) as i64));
+
+        // Weekly digest disabled by default.
+        assert_eq!(engine.check_weekly_digest().expect("digest off"), None);
+        engine
+            .set_settings(AppSettings {
+                weekly_digest: true,
+                ..AppSettings::default()
+            })
+            .expect("enable digest");
+        let digest = engine.check_weekly_digest().expect("digest on");
+        assert!(digest.is_some());
+        // Second call within 7 days must not fire again.
+        assert_eq!(engine.check_weekly_digest().expect("digest dedup"), None);
+
+        // Startup impact should return a well-formed result without panicking.
+        let impact = engine.startup_impact().expect("startup impact");
+        assert!(impact.entries.len() >= impact.running_count as usize);
         engine.shutdown();
     }
 }
