@@ -25,6 +25,7 @@ const MAX_PENDING_BATCHES: usize = 12;
 const RETENTION_INTERVAL_SECS: i64 = 86_400;
 const BASELINE_MIN_SPAN_SECS: i64 = 3_600;
 const MAX_FG_TRACKED_APPS: usize = 2048;
+const MAX_SPARKLINE_POINTS: usize = 12;
 
 #[derive(Debug, Error)]
 pub enum EngineError {
@@ -49,6 +50,57 @@ struct LatestSnapshotState {
 }
 
 type ForegroundHistory = HashMap<String, VecDeque<(i64, bool)>>;
+type SparklineHistory = HashMap<String, VecDeque<u64>>;
+
+fn record_sparkline_observations(sparklines: &mut SparklineHistory, batch: &SnapshotBatch) {
+    for item in &batch.apps {
+        let queue = sparklines.entry(item.group.key.clone()).or_default();
+        if queue.len() >= MAX_SPARKLINE_POINTS {
+            queue.pop_front();
+        }
+        queue.push_back(item.group.commit_bytes);
+    }
+
+    if sparklines.len() > MAX_FG_TRACKED_APPS {
+        let current_keys: HashSet<&str> = batch
+            .apps
+            .iter()
+            .map(|item| item.group.key.as_str())
+            .collect();
+        sparklines.retain(|key, _| current_keys.contains(key.as_str()));
+    }
+}
+
+fn attach_sparklines(pulse: &mut Pulse, sparklines: &SparklineHistory) {
+    for group in &mut pulse.top {
+        if let Some(points) = sparklines.get(&group.key) {
+            group.sparkline = points.iter().copied().collect();
+        }
+    }
+}
+
+fn seed_sparklines_from_store(
+    store: &Store,
+    now_unix_s: i64,
+    batch: &SnapshotBatch,
+) -> SparklineHistory {
+    let since_unix_s = now_unix_s.saturating_sub(3_600);
+    let mut map = SparklineHistory::new();
+    for item in &batch.apps {
+        let mut queue = VecDeque::with_capacity(MAX_SPARKLINE_POINTS);
+        if let Ok(points) = store.get_app_history(&item.group.key, since_unix_s, now_unix_s) {
+            let start = points.len().saturating_sub(MAX_SPARKLINE_POINTS);
+            for pt in &points[start..] {
+                queue.push_back(pt.commit_bytes);
+            }
+        }
+        if queue.is_empty() {
+            queue.push_back(item.group.commit_bytes);
+        }
+        map.insert(item.group.key.clone(), queue);
+    }
+    map
+}
 
 pub trait EventSink: Send + Sync {
     fn emit_pulse(&self, pulse: &Pulse);
@@ -98,6 +150,7 @@ pub struct Engine {
     settings_state: Arc<RwLock<AppSettings>>,
     base_rules: Arc<RuleSet>,
     fg_history: Arc<Mutex<ForegroundHistory>>,
+    sparklines: Arc<Mutex<SparklineHistory>>,
     _power_monitor: Option<PowerSessionMonitor>,
     sampler_thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -424,6 +477,8 @@ impl Engine {
                 .saturating_mul(2),
         );
         record_foreground_observations(&mut initial_fg_history, &initial_batch, cutoff);
+        let initial_sparklines =
+            seed_sparklines_from_store(&writer_store, initial_snapshot.ts_unix_s, &initial_batch);
 
         let (trends, active_alerts, has_baseline) = evaluate_and_persist_rules(
             initial_snapshot.ts_unix_s,
@@ -435,7 +490,7 @@ impl Engine {
         let known_alert_ids: HashSet<String> =
             active_alerts.iter().map(|alert| alert.id.clone()).collect();
 
-        let (initial_pulse, high_water_commit) = build_pulse_with_analysis(
+        let (mut initial_pulse, high_water_commit) = build_pulse_with_analysis(
             &initial_snapshot,
             db_high_water,
             MAX_TOP_LIMIT,
@@ -443,6 +498,7 @@ impl Engine {
             &active_alerts,
             has_baseline,
         );
+        attach_sparklines(&mut initial_pulse, &initial_sparklines);
 
         let latest = Arc::new(RwLock::new(LatestSnapshotState {
             last_snapshot: initial_snapshot.clone(),
@@ -460,6 +516,7 @@ impl Engine {
         let pause_state = Arc::new(Mutex::new(PauseState::default()));
         let settings_state = Arc::new(RwLock::new(initial_settings));
         let fg_history = Arc::new(Mutex::new(initial_fg_history));
+        let sparklines = Arc::new(Mutex::new(initial_sparklines));
 
         let thread_latest = Arc::clone(&latest);
         let thread_gate = Arc::clone(&writer_gate);
@@ -469,6 +526,7 @@ impl Engine {
         let thread_settings = Arc::clone(&settings_state);
         let thread_rules = Arc::clone(&base_rules);
         let thread_fg_history = Arc::clone(&fg_history);
+        let thread_sparklines = Arc::clone(&sparklines);
         let initial_ts = initial_snapshot.ts_unix_s;
         let flush_threshold = flush_every_ticks.max(1);
 
@@ -480,6 +538,7 @@ impl Engine {
                     writer_store,
                     thread_rules,
                     thread_fg_history,
+                    thread_sparklines,
                     thread_latest,
                     thread_gate,
                     thread_wipe_epoch,
@@ -506,6 +565,7 @@ impl Engine {
             settings_state,
             base_rules,
             fg_history,
+            sparklines,
             _power_monitor: power_monitor,
             sampler_thread: Mutex::new(Some(handle)),
         })
@@ -517,6 +577,7 @@ impl Engine {
         mut writer_store: Store,
         base_rules: Arc<RuleSet>,
         fg_history: Arc<Mutex<ForegroundHistory>>,
+        sparklines: Arc<Mutex<SparklineHistory>>,
         latest: Arc<RwLock<LatestSnapshotState>>,
         writer_gate: Arc<Mutex<()>>,
         wipe_epoch: Arc<AtomicU64>,
@@ -575,6 +636,9 @@ impl Engine {
                 if let Ok(mut fg) = fg_history.lock() {
                     fg.clear();
                 }
+                if let Ok(mut sp) = sparklines.lock() {
+                    sp.clear();
+                }
                 known_alert_ids.clear();
                 tick_count = 0;
                 seen_wipe_epoch = pre_sample_epoch;
@@ -597,6 +661,9 @@ impl Engine {
             if post_gate_epoch != seen_wipe_epoch {
                 if let Ok(mut fg) = fg_history.lock() {
                     fg.clear();
+                }
+                if let Ok(mut sp) = sparklines.lock() {
+                    sp.clear();
                 }
                 known_alert_ids.clear();
                 tick_count = 0;
@@ -621,11 +688,14 @@ impl Engine {
                     snapshot.ts_unix_s.saturating_sub(lookback_secs),
                 );
             }
+            if let Ok(mut sp) = sparklines.lock() {
+                record_sparkline_observations(&mut sp, &batch);
+            }
             let current_apps = batch.apps.clone();
 
             let mut emitted_pulse = None;
             if let Ok(mut guard) = latest.write() {
-                let (pulse, next_hw) = build_pulse_with_analysis(
+                let (mut pulse, next_hw) = build_pulse_with_analysis(
                     &snapshot,
                     guard.high_water_commit,
                     MAX_TOP_LIMIT,
@@ -633,6 +703,9 @@ impl Engine {
                     &guard.active_alerts,
                     guard.has_baseline,
                 );
+                if let Ok(sp) = sparklines.lock() {
+                    attach_sparklines(&mut pulse, &sp);
+                }
                 guard.last_snapshot = snapshot.clone();
                 guard.pulse = pulse.clone();
                 guard.high_water_commit = next_hw;
@@ -671,7 +744,7 @@ impl Engine {
                     known_alert_ids = active_alerts.iter().map(|alert| alert.id.clone()).collect();
 
                     if let Ok(mut guard) = latest.write() {
-                        let (pulse, next_hw) = build_pulse_with_analysis(
+                        let (mut pulse, next_hw) = build_pulse_with_analysis(
                             &guard.last_snapshot,
                             guard.high_water_commit,
                             MAX_TOP_LIMIT,
@@ -679,6 +752,9 @@ impl Engine {
                             &active_alerts,
                             has_baseline,
                         );
+                        if let Ok(sp) = sparklines.lock() {
+                            attach_sparklines(&mut pulse, &sp);
+                        }
                         guard.trends = trends;
                         guard.active_alerts = active_alerts;
                         guard.has_baseline = has_baseline;
@@ -779,7 +855,7 @@ impl Engine {
             .write()
             .map_err(|_| "memory sampler state is temporarily unavailable".to_string())?;
         guard.active_alerts.retain(|alert| alert.app_key != app_key);
-        let (pulse, next_hw) = build_pulse_with_analysis(
+        let (mut pulse, next_hw) = build_pulse_with_analysis(
             &guard.last_snapshot,
             guard.high_water_commit,
             MAX_TOP_LIMIT,
@@ -787,6 +863,9 @@ impl Engine {
             &guard.active_alerts,
             guard.has_baseline,
         );
+        if let Ok(sp) = self.sparklines.lock() {
+            attach_sparklines(&mut pulse, &sp);
+        }
         guard.pulse = pulse;
         guard.high_water_commit = next_hw;
         Ok(())
@@ -985,7 +1064,7 @@ impl Engine {
                 .latest
                 .write()
                 .map_err(|_| "memory sampler state is temporarily unavailable".to_string())?;
-            let (pulse, next_hw) = build_pulse_with_analysis(
+            let (mut pulse, next_hw) = build_pulse_with_analysis(
                 &guard.last_snapshot,
                 guard.high_water_commit,
                 MAX_TOP_LIMIT,
@@ -993,6 +1072,9 @@ impl Engine {
                 &active_alerts,
                 has_baseline,
             );
+            if let Ok(sp) = self.sparklines.lock() {
+                attach_sparklines(&mut pulse, &sp);
+            }
             guard.trends = trends;
             guard.active_alerts = active_alerts;
             guard.has_baseline = has_baseline;
@@ -1031,6 +1113,9 @@ impl Engine {
         }
         if let Ok(mut fg) = self.fg_history.lock() {
             fg.clear();
+        }
+        if let Ok(mut sp) = self.sparklines.lock() {
+            sp.clear();
         }
 
         let mut guard = self

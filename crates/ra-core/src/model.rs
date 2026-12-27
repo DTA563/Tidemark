@@ -34,6 +34,9 @@ pub struct AppGroup {
     pub is_foreground: bool,
     pub protected: bool,
     pub access: AccessLevel,
+    #[serde(default)]
+    #[ts(type = "number[]")]
+    pub sparkline: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

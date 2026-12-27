@@ -1121,6 +1121,7 @@ mod tests {
                 is_foreground: false,
                 protected: false,
                 access: AccessLevel::Full,
+                sparkline: Vec::new(),
             },
             exe_path: Some(r"C:\Apps\demo.exe".to_string()),
             publisher: Some("Demo Inc.".to_string()),

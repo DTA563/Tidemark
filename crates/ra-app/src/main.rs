@@ -1274,12 +1274,71 @@ mod tests {
         thread::sleep(Duration::from_millis(15));
         assert!(!engine.is_paused().expect("timed pause expires"));
 
+        engine.set_paused(true).expect("pause before wipe check");
         engine.wipe_data().expect("wipe data");
         assert_eq!(
             engine.get_settings().expect("settings reset"),
             AppSettings::default()
         );
         assert!(engine.list_alerts().expect("alerts cleared").is_empty());
+        assert!(
+            engine
+                .pulse(10)
+                .expect("pulse after wipe")
+                .top
+                .iter()
+                .all(|app| app.sparkline.is_empty()),
+            "sparkline history must be cleared on wipe_data"
+        );
+    }
+
+    #[test]
+    fn engine_populates_real_sparkline_history_on_ticks() {
+        let temp = TempDbDir::new("sparkline_history");
+        let tick = Arc::new(Mutex::new(0));
+        let engine = Engine::start_with_source(
+            LeakingSequenceSource {
+                tick: Arc::clone(&tick),
+            },
+            &temp.path,
+            Duration::from_millis(10),
+            5,
+        )
+        .expect("engine should start");
+
+        let mut sparkline = Vec::new();
+        for _ in 0..40 {
+            thread::sleep(Duration::from_millis(15));
+            let pulse = engine.pulse(10).expect("pulse");
+            if let Some(app) = pulse.top.first() {
+                if app.sparkline.len() >= 3 {
+                    sparkline = app.sparkline.clone();
+                    break;
+                }
+            }
+        }
+        assert!(
+            sparkline.len() >= 3,
+            "expected at least 3 real sparkline points, got {sparkline:?}"
+        );
+        assert!(
+            sparkline.len() <= 12,
+            "sparkline buffer must stay bounded to 12 points"
+        );
+        assert!(
+            sparkline.windows(2).all(|pair| pair[0] < pair[1]),
+            "expected monotonic increasing sparkline commit bytes: {sparkline:?}"
+        );
+
+        engine.set_paused(true).expect("pause before wipe check");
+        engine.wipe_data().expect("wipe data");
+        assert!(engine
+            .pulse(10)
+            .expect("pulse after wipe")
+            .top
+            .iter()
+            .all(|app| app.sparkline.is_empty()));
+        engine.shutdown();
     }
 
     #[test]
