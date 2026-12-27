@@ -45,7 +45,7 @@
             "operatingSystem": "Windows 10, Windows 11",
             "softwareRequirements": "Windows 10 (2004 / 19041+) or Windows 11, x64",
             "applicationCategory": "UtilitiesApplication",
-            "softwareVersion": "0.1.2",
+            "softwareVersion": "0.1.3",
             "description": "Tells you what's slowing your PC down. Never changes anything without asking. A local, zero-telemetry Windows memory leak advisor.",
             "url": "https://dta563.github.io/Tidemark/",
             "installUrl": "https://apps.microsoft.com/detail/9PLLDZL4ZLJ3",
@@ -98,7 +98,7 @@
                 "name": "How much CPU and memory does Tidemark use itself?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Tidemark runs a headless Rust tray engine targeting under 0.5% average CPU and roughly 20–40 MB working set. The WebView2 window is created only when you open it and destroyed when you close to the tray."
+                  "text": "On Windows 11 (Intel Core i5-1135G7, 8 logical cores, 11.8 GB RAM), the Tidemark v0.1.3 Rust sampler process (ra-app.exe) measured 0.078% average CPU, 37.4 MB working set, and 14.6 MB private commit over a 25-second window launched with --minimized. The hidden WebView2 UI window currently stays resident for instant tray reopen (507.3 MB working set / 314.4 MB private commit across 6 msedgewebview2.exe processes); lazy create/destroy is planned for a future release."
                 }
               },
               {
@@ -177,6 +177,7 @@
         <nav aria-label="Primary navigation">
           <ul class="nav-list">
             <li><a class="nav-link" href="#how-it-works">How it works</a></li>
+            <li><a class="nav-link" href="#screenshots">Screenshots</a></li>
             <li><a class="nav-link" href="guide.html">Guide</a></li>
             <li><a class="nav-link" href="#trust">Trust &amp; privacy</a></li>
             <li><a class="nav-link" href="#faq">Q&amp;A</a></li>
@@ -456,6 +457,74 @@
         </div>
       </section>
 
+      <section id="screenshots" class="section" aria-labelledby="screenshots-heading">
+        <div class="container">
+          <div class="section-header">
+            <p class="section-kicker">Screenshots</p>
+            <h2 id="screenshots-heading" class="section-title">Calm precision when things stay steady — clear direction when something climbs</h2>
+            <p class="section-desc">
+              Captured directly from Tidemark v0.1.3 showing the pinned title bar, real-history
+              commit sparklines, 1-hour growth deltas, interactive chart scrubbing, and the
+              Commit Limit advisor.
+            </p>
+          </div>
+
+          <div class="screenshots-grid">
+            <figure class="solid-card shot-card">
+              <img
+                src="screenshots/healthy-home.png"
+                alt="Tidemark Healthy Home view with calm Pulse sentence, Waterline chart, real sparklines, search filter, and collapsed Startup impact panel."
+                width="1280"
+                height="800"
+                loading="lazy"
+              />
+              <figcaption class="shot-caption">
+                <strong>Healthy Home:</strong> Plain-English status, Waterline, real sparklines, search/sort, and collapsible Startup impact.
+              </figcaption>
+            </figure>
+
+            <figure class="solid-card shot-card">
+              <img
+                src="screenshots/flagged-home.png"
+                alt="Tidemark Flagged Leak view showing the yellow-lit brand mark, +450 MB 1-hour delta badge, Memory advice rail, and calm toast."
+                width="1280"
+                height="800"
+                loading="lazy"
+              />
+              <figcaption class="shot-caption">
+                <strong>Flagged Leak:</strong> Yellow alert mark, 1-hour delta badge (<code>+450 MB</code>), advice rail, and snooze/ignore actions.
+              </figcaption>
+            </figure>
+
+            <figure class="solid-card shot-card">
+              <img
+                src="screenshots/app-detail.png"
+                alt="Tidemark App Detail view displaying commit vs working set chart with keyboard scrub crosshair readout and 3-day personal baseline comparison."
+                width="1280"
+                height="800"
+                loading="lazy"
+              />
+              <figcaption class="shot-caption">
+                <strong>App Detail &amp; Baseline:</strong> Interactive scrub crosshair readout plus &ldquo;Compared to your normal&rdquo; baseline context.
+              </figcaption>
+            </figure>
+
+            <figure class="solid-card shot-card">
+              <img
+                src="screenshots/commit-squeeze.png"
+                alt="Tidemark Commit Limit advisor explaining high virtual commit usage while physical RAM remains free."
+                width="1280"
+                height="800"
+                loading="lazy"
+              />
+              <figcaption class="shot-caption">
+                <strong>Commit Limit Advisor:</strong> Explains &ldquo;Out of memory&rdquo; squeezes when commit nears the limit despite free RAM.
+              </figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
       <section id="trust" class="section" aria-labelledby="trust-heading">
         <div class="container">
           <div class="section-header">
@@ -530,7 +599,7 @@
               </a>
               <a href="guide.html">Memory leak guide &amp; tool comparison</a>
             </div>
-            <pre class="code-block"><code>Get-FileHash .\Tidemark_0.1.2_x64-setup.exe -Algorithm SHA256</code></pre>
+            <pre class="code-block"><code>Get-FileHash .\Tidemark_0.1.3_x64-setup.exe -Algorithm SHA256</code></pre>
           </div>
         </div>
       </section>
@@ -604,10 +673,23 @@
               </summary>
               <div class="faq-answer">
                 <p>
-                  The headless Rust tray engine is budgeted for under 0.5% average CPU and roughly
-                  20–40 MB working set. When you close the dashboard window, the WebView2 UI process
-                  is destroyed completely until you open it from the tray again.
+                  Measured on <strong>Tidemark v0.1.3</strong> (Windows 11, Intel Core i5-1135G7,
+                  8 logical cores, 11.8 GB RAM, launched with <code>--minimized</code>, 5 s warmup +
+                  25 s sample): the Rust sampler engine (<code>ra-app.exe</code>) averaged
+                  <strong>0.078% CPU</strong>, <strong>37.4 MB working set</strong>, and
+                  <strong>14.6 MB private commit</strong>.
                 </p>
+                <p>
+                  In v0.1.3 the dashboard window is hidden (not destroyed) on close-to-tray for
+                  instant reopen, so its resident <code>msedgewebview2.exe</code> child tree uses
+                  <strong>507.3 MB working set</strong> (<strong>314.4 MB private commit</strong>)
+                  across 6 helper processes; lazy WebView2 create/destroy is planned for a future
+                  release. Reproduce with:
+                </p>
+                <pre><code>$p = Start-Process .\ra-app.exe --minimized -PassThru
+Start-Sleep 5; $a = Get-Process -Id $p.Id
+Start-Sleep 25; $b = Get-Process -Id $p.Id
+"{0:N3}% CPU, {1:N1} MB WS, {2:N1} MB Private" -f (($b.CPU-$a.CPU)/(25*$env:NUMBER_OF_PROCESSORS)*100),($b.WorkingSet64/1MB),($b.PrivateMemorySize64/1MB)</code></pre>
               </div>
             </details>
 

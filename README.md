@@ -6,7 +6,7 @@ Tidemark is a lightweight, local-only Windows tray app that watches memory over 
 
 - **Built for clarity:** Replaces raw Task Manager numbers with a calm plain-English pulse, a system `Waterline` chart, and multi-process apps grouped into a single row by executable path and publisher.
 - **Read-only and honest in v1:** Tidemark never closes your apps automatically, never bundles a "Clean RAM" button (which only flushes cached pages and hurts responsiveness), and strictly measures memory behavior rather than making vague optimization claims.
-- **Light on the system you're watching:** The Rust sampler engine stays headless in the system tray; the WebView2 window is created on demand and destroyed when closed.
+- **Light Rust sampler engine:** In v0.1.3 (Windows 11, i5-1135G7 / 8 logical cores / 11.8 GB RAM, `--minimized`, 5 s warmup + 25 s window), `ra-app.exe` measured `0.078%` avg CPU, `37.4 MB` working set, and `14.6 MB` private commit. The hidden WebView2 UI window currently stays resident for instant tray reopen (`507.3 MB` WS / `314.4 MB` private across 6 `msedgewebview2.exe` processes); lazy WebView2 create/destroy is planned for a future release.
 
 ---
 
