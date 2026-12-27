@@ -81,25 +81,27 @@ export function BrandMark({ className = "h-5 w-5", flagged = false }: BrandMarkP
         {flagged ? (
           <polygon points="16,8.2 18.6,10.8 16,13.4 13.4,10.8" fill="#FFF7CC" />
         ) : null}
-        <path
-          d={
-            flagged
-              ? "M4.5 20C8.8 17.4 12.8 22 18.2 19C21.8 17 24.4 18.2 27.5 19.6V29H4.5Z"
-              : "M4.5 21.4C8.8 18.8 12.8 23.4 18.2 20.4C21.8 18.4 24.4 19.6 27.5 21V29H4.5Z"
-          }
-          fill={flagged ? "#3DD6C6" : "#1E8F86"}
-          fillOpacity="0.34"
-        />
-        <path
-          d={
-            flagged
-              ? "M4.5 20C8.8 17.4 12.8 22 18.2 19C21.8 17 24.4 18.2 27.5 19.6"
-              : "M4.5 21.4C8.8 18.8 12.8 23.4 18.2 20.4C21.8 18.4 24.4 19.6 27.5 21"
-          }
-          stroke={flagged ? "#62E8D9" : "var(--tide)"}
-          strokeWidth="2.4"
-          strokeLinecap="round"
-        />
+        <g className={flagged ? "brand-wave-flow-flagged" : "brand-wave-flow"}>
+          <path
+            d={
+              flagged
+                ? "M0 19.6C4 17.8 8 17.8 12 19.6C16 21.4 20 21.4 24 19.6C28 17.8 32 17.8 36 19.6C40 21.4 44 21.4 48 19.6C52 17.8 56 17.8 60 19.6V30H0Z"
+                : "M0 21C4 19.2 8 19.2 12 21C16 22.8 20 22.8 24 21C28 19.2 32 19.2 36 21C40 22.8 44 22.8 48 21C52 19.2 56 19.2 60 21V30H0Z"
+            }
+            fill={flagged ? "#3DD6C6" : "#1E8F86"}
+            fillOpacity="0.34"
+          />
+          <path
+            d={
+              flagged
+                ? "M0 19.6C4 17.8 8 17.8 12 19.6C16 21.4 20 21.4 24 19.6C28 17.8 32 17.8 36 19.6C40 21.4 44 21.4 48 19.6C52 17.8 56 17.8 60 19.6"
+                : "M0 21C4 19.2 8 19.2 12 21C16 22.8 20 22.8 24 21C28 19.2 32 19.2 36 21C40 22.8 44 22.8 48 21C52 19.2 56 19.2 60 21"
+            }
+            stroke={flagged ? "#62E8D9" : "var(--tide)"}
+            strokeWidth="2.4"
+            strokeLinecap="round"
+          />
+        </g>
       </g>
     </svg>
   );

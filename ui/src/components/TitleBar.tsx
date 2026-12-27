@@ -54,10 +54,24 @@ export function TitleBar({ paused, flagged = false }: TitleBarProps) {
           Tidemark
         </span>
         <span
-          className="surface-solid inline-flex items-center px-2.5 py-0.5 text-xs font-medium"
+          className="surface-solid inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-medium"
           style={{ color: paused ? "var(--warn)" : "var(--tide)" }}
         >
-          {paused ? "Paused" : inTauri ? "Local · Live Windows" : "Local · Preview"}
+          <span className="relative inline-flex h-2 w-2 shrink-0 items-center justify-center" aria-hidden="true">
+            {!paused ? (
+              <span
+                className="live-dot-ring absolute inset-0 rounded-full"
+                style={{ backgroundColor: flagged ? "var(--warn)" : "var(--tide)" }}
+              />
+            ) : null}
+            <span
+              className="relative h-1.5 w-1.5 rounded-full"
+              style={{
+                backgroundColor: paused ? "var(--warn)" : flagged ? "var(--warn)" : "var(--tide)",
+              }}
+            />
+          </span>
+          <span>{paused ? "Paused" : inTauri ? "Local · Live Windows" : "Local · Preview"}</span>
         </span>
       </div>
 

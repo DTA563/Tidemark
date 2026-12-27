@@ -67,7 +67,12 @@ export function AppRow({ app, index = 0, expertMode, onSelect }: AppRowProps) {
 
       <td className="py-2 pr-4">
         <div className="flex items-center gap-2.5">
-          <TideSparkline appKey={app.key} trend={app.trend} access={app.access} />
+          <TideSparkline
+            appKey={app.key}
+            trend={app.trend}
+            access={app.access}
+            points={app.sparkline}
+          />
           <span
             className="inline-flex items-center gap-1 text-xs font-medium"
             style={{ color: trend.color }}

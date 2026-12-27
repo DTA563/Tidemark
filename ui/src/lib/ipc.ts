@@ -118,6 +118,16 @@ const BASE_APPS: AppGroup[] = [
     isForeground: true,
     protected: false,
     access: "full",
+    sparkline: [
+      2.36 * GB,
+      2.39 * GB,
+      2.38 * GB,
+      2.41 * GB,
+      2.40 * GB,
+      2.39 * GB,
+      2.42 * GB,
+      2.40 * GB,
+    ],
   },
   {
     key: "c:\\users\\user\\appdata\\local\\programs\\microsoft vs code\\code.exe",
@@ -129,6 +139,7 @@ const BASE_APPS: AppGroup[] = [
     isForeground: false,
     protected: false,
     access: "full",
+    sparkline: [1.28 * GB, 1.29 * GB, 1.31 * GB, 1.30 * GB, 1.29 * GB, 1.31 * GB, 1.30 * GB],
   },
   {
     key: MOCK_SLACK_KEY,
@@ -140,6 +151,7 @@ const BASE_APPS: AppGroup[] = [
     isForeground: false,
     protected: false,
     access: "full",
+    sparkline: [1.44 * GB, 1.45 * GB, 1.44 * GB, 1.46 * GB, 1.45 * GB, 1.45 * GB, 1.45 * GB],
   },
   {
     key: "c:\\program files\\nodejs\\node.exe",
@@ -151,6 +163,7 @@ const BASE_APPS: AppGroup[] = [
     isForeground: false,
     protected: false,
     access: "full",
+    sparkline: [750 * MB, 765 * MB, 758 * MB, 762 * MB, 756 * MB, 764 * MB, 760 * MB],
   },
   {
     key: "svchost.exe",
@@ -162,6 +175,7 @@ const BASE_APPS: AppGroup[] = [
     isForeground: false,
     protected: true,
     access: "limited",
+    sparkline: [],
   },
   {
     key: "c:\\windows\\explorer.exe",
@@ -173,6 +187,7 @@ const BASE_APPS: AppGroup[] = [
     isForeground: false,
     protected: false,
     access: "full",
+    sparkline: [338 * MB, 341 * MB, 340 * MB, 339 * MB, 342 * MB, 340 * MB],
   },
   {
     key: "c:\\users\\user\\appdata\\local\\microsoft\\teams\\teams.exe",
@@ -184,6 +199,7 @@ const BASE_APPS: AppGroup[] = [
     isForeground: false,
     protected: false,
     access: "full",
+    sparkline: [610 * MB, 590 * MB, 575 * MB, 558 * MB, 540 * MB, 524 * MB, 510 * MB],
   },
 ];
 
@@ -217,16 +233,29 @@ function getActiveMockAlerts(): LeakAlert[] {
 export function createMockPulse(limit = 50): Pulse {
   const alerts = getActiveMockAlerts();
   const hasAlert = alerts.length > 0;
+  const isSqueeze = getUrlFlag("mockSqueeze") && !mockState.wiped && !mockState.paused;
   const alertedKeys = new Set(alerts.map((a) => a.appKey));
 
   const top = BASE_APPS.map((app) => {
     if (mockState.wiped) {
-      return { ...app, trend: "learning" as const };
+      return { ...app, trend: "learning" as const, sparkline: [] };
     }
     if (alertedKeys.has(app.key)) {
-      return { ...app, trend: "rising" as const };
+      return {
+        ...app,
+        trend: "rising" as const,
+        sparkline: [
+          0.75 * GB,
+          0.86 * GB,
+          0.98 * GB,
+          1.09 * GB,
+          1.21 * GB,
+          1.33 * GB,
+          1.45 * GB,
+        ],
+      };
     }
-    return { ...app };
+    return { ...app, sparkline: [...app.sparkline] };
   }).slice(0, limit);
 
   let sentence = "Plenty of room. Nothing is climbing.";
@@ -241,6 +270,9 @@ export function createMockPulse(limit = 50): Pulse {
   } else if (hasAlert) {
     sentence = "Slack.exe has grown by 900 MB over 2 h.";
     level = "attention";
+  } else if (isSqueeze) {
+    sentence = "Memory is getting tight — your PC is using most of its commit limit.";
+    level = "watch";
   }
 
   return {
@@ -249,10 +281,10 @@ export function createMockPulse(limit = 50): Pulse {
     level,
     system: {
       physTotal: 16 * GB,
-      physAvail: hasAlert ? 6.8 * GB : 8.6 * GB,
-      commitTotal: hasAlert ? 11.4 * GB : 9.2 * GB,
+      physAvail: isSqueeze ? 5.2 * GB : hasAlert ? 6.8 * GB : 8.6 * GB,
+      commitTotal: isSqueeze ? 21.6 * GB : hasAlert ? 11.4 * GB : 9.2 * GB,
       commitLimit: 24 * GB,
-      highWaterCommit: hasAlert ? 11.8 * GB : 9.6 * GB,
+      highWaterCommit: isSqueeze ? 21.8 * GB : hasAlert ? 11.8 * GB : 9.6 * GB,
     },
     top,
   };

@@ -4,7 +4,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App, { pulseCopy } from "./App";
+import { isCommitSqueeze } from "./components/CommitSqueezeCard";
 import { formatBytes } from "./lib/format";
+import {
+  buildAppDiagnosticSummary,
+  buildHomeDiagnosticSummary,
+} from "./lib/summary";
+import { shouldSnapAnimatedNumber } from "./lib/useAnimatedNumber";
 import {
   clearSnooze,
   exportCsv,
@@ -265,5 +271,59 @@ describe("Deep-water instrument UI", () => {
     await waitFor(async () => {
       expect((await getSettings()).retentionDays).toBe(21);
     });
+  });
+
+  it("detects commit squeeze thresholds, builds privacy-safe summaries, and snaps animations when unfocused or reduced", async () => {
+    const GB = 1024 * 1024 * 1024;
+    expect(
+      isCommitSqueeze({
+        physTotal: 16 * GB,
+        physAvail: 8 * GB,
+        commitTotal: 12 * GB,
+        commitLimit: 24 * GB,
+        highWaterCommit: 12 * GB,
+      }),
+    ).toBe(false);
+    expect(
+      isCommitSqueeze({
+        physTotal: 16 * GB,
+        physAvail: 5.2 * GB,
+        commitTotal: 21.6 * GB,
+        commitLimit: 24 * GB,
+        highWaterCommit: 21.8 * GB,
+      }),
+    ).toBe(true);
+    expect(
+      isCommitSqueeze({
+        physTotal: 16 * GB,
+        physAvail: 1 * GB,
+        commitTotal: 22 * GB,
+        commitLimit: 24 * GB,
+        highWaterCommit: 22 * GB,
+      }),
+    ).toBe(false);
+
+    setQuery("?mockAlert=1&skipOnboarding=1");
+    const pulse = await getPulse(10);
+    const alerts = await listAlerts();
+    const homeSummary = buildHomeDiagnosticSummary(pulse, alerts);
+    expect(homeSummary).toContain("Tidemark Memory Snapshot");
+    expect(homeSummary).toContain("Slack.exe");
+    expect(homeSummary).not.toContain("c:\\users");
+    expect(homeSummary).not.toContain("appdata");
+
+    const slack = pulse.top.find((a) => a.name === "Slack.exe")!;
+    const appSummary = buildAppDiagnosticSummary(slack, alerts[0]);
+    expect(appSummary).toContain("Slack.exe");
+    expect(appSummary).not.toContain("c:\\users");
+    expect(appSummary).toContain("Measured locally by Tidemark");
+
+    document.documentElement.setAttribute("data-window-focused", "false");
+    expect(shouldSnapAnimatedNumber()).toBe(true);
+    document.documentElement.setAttribute("data-window-focused", "true");
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({ matches: true }) as unknown as typeof window.matchMedia;
+    expect(shouldSnapAnimatedNumber()).toBe(true);
+    window.matchMedia = origMatchMedia;
   });
 });

@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import type { Pulse } from "../bindings";
 import { formatBytes } from "../lib/format";
+import { useAnimatedNumber } from "../lib/useAnimatedNumber";
 
 export type PulseState = "learning" | "ok" | "watch" | "attention" | "paused";
 
@@ -68,6 +69,10 @@ export function PulseSentence({
 
   const BadgeIcon = badge.icon;
   const physUsed = pulse ? Math.max(0, pulse.system.physTotal - pulse.system.physAvail) : 0;
+  const animPhysUsed = useAnimatedNumber(physUsed);
+  const animPhysAvail = useAnimatedNumber(pulse?.system.physAvail ?? 0);
+  const animCommitTotal = useAnimatedNumber(pulse?.system.commitTotal ?? 0);
+  const animHighWater = useAnimatedNumber(pulse?.system.highWaterCommit ?? 0);
 
   return (
     <section className="glass p-6" aria-label="Memory status summary">
@@ -147,7 +152,7 @@ export function PulseSentence({
               Physical in use
             </dt>
             <dd className="tabular-nums mt-1 text-base font-semibold" style={{ color: "var(--text-1)" }}>
-              {formatBytes(physUsed)} / {formatBytes(pulse.system.physTotal)}
+              {formatBytes(animPhysUsed)} / {formatBytes(pulse.system.physTotal)}
             </dd>
           </div>
           <div>
@@ -155,7 +160,7 @@ export function PulseSentence({
               Available
             </dt>
             <dd className="tabular-nums mt-1 text-base font-semibold" style={{ color: "var(--ok)" }}>
-              {formatBytes(pulse.system.physAvail)}
+              {formatBytes(animPhysAvail)}
             </dd>
           </div>
           <div>
@@ -163,7 +168,7 @@ export function PulseSentence({
               Commit / Limit
             </dt>
             <dd className="tabular-nums mt-1 text-base font-semibold" style={{ color: "var(--text-1)" }}>
-              {formatBytes(pulse.system.commitTotal)} / {formatBytes(pulse.system.commitLimit)}
+              {formatBytes(animCommitTotal)} / {formatBytes(pulse.system.commitLimit)}
             </dd>
           </div>
           <div>
@@ -171,7 +176,7 @@ export function PulseSentence({
               High-water mark
             </dt>
             <dd className="tabular-nums mt-1 text-base font-semibold" style={{ color: "var(--tide)" }}>
-              {formatBytes(pulse.system.highWaterCommit)}
+              {formatBytes(animHighWater)}
             </dd>
           </div>
         </dl>

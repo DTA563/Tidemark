@@ -5,9 +5,10 @@ interface TideSparklineProps {
   appKey: string;
   trend: AppTrend;
   access: AccessLevel;
+  points?: number[];
 }
 
-function buildValues(appKey: string, trend: AppTrend): number[] {
+function buildFallbackValues(appKey: string, trend: AppTrend): number[] {
   let seed = 0;
   for (let i = 0; i < appKey.length; i += 1) {
     seed = (seed * 31 + appKey.charCodeAt(i)) % 997;
@@ -31,9 +32,24 @@ function buildValues(appKey: string, trend: AppTrend): number[] {
   });
 }
 
-export function TideSparkline({ appKey, trend, access }: TideSparklineProps) {
+function normalizeRealPoints(points: number[]): number[] {
+  const minRaw = Math.min(...points);
+  const maxRaw = Math.max(...points);
+  const minSpan = 32 * 1024 * 1024;
+  const span = Math.max(maxRaw - minRaw, minSpan);
+  const mid = (minRaw + maxRaw) / 2;
+  const low = mid - span / 2;
+  return points.map((value) => {
+    const norm = Math.min(1, Math.max(0, (value - low) / span));
+    return 17 - norm * 14;
+  });
+}
+
+export function TideSparkline({ appKey, trend, access, points }: TideSparklineProps) {
   const glowId = useId();
-  const values = buildValues(appKey, trend);
+  const hasRealSeries =
+    Array.isArray(points) && points.length >= 2 && access === "full" && trend !== "learning";
+  const values = hasRealSeries ? normalizeRealPoints(points) : buildFallbackValues(appKey, trend);
   const width = 72;
   const height = 20;
   const step = (width - 4) / (values.length - 1);
@@ -80,7 +96,22 @@ export function TideSparkline({ appKey, trend, access }: TideSparklineProps) {
         strokeLinecap="round"
         strokeLinejoin="round"
         strokeDasharray={trend === "learning" ? "3 2" : undefined}
+        className={trend === "learning" ? "sparkline-learning-march" : undefined}
       />
+      {isRising ? (
+        <g>
+          <circle
+            cx={width - 2}
+            cy={values[values.length - 1]}
+            r="2.4"
+            fill="none"
+            stroke="var(--warn)"
+            strokeWidth="1"
+            className="tide-beacon-ring"
+          />
+          <circle cx={width - 2} cy={values[values.length - 1]} r="2.2" fill="var(--warn)" />
+        </g>
+      ) : null}
     </svg>
   );
 }

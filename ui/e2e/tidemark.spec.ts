@@ -265,6 +265,46 @@ test.describe("Healthy Home", () => {
     await page.getByRole("button", { name: "Resume" }).click();
     await expect(page.getByRole("banner").getByText("Paused", { exact: true })).toHaveCount(0);
   });
+
+  test("app search filter, sort mode, and Copy summary work cleanly", async ({ page }) => {
+    await openHome(page);
+    const filter = page.getByRole("searchbox", { name: "Filter apps" });
+    await filter.fill("teams");
+    await expect(groupedRows(page)).toHaveCount(1);
+    await expect(groupedRows(page).first()).toContainText("Teams.exe");
+
+    await filter.fill("zzzz-no-such-app");
+    await expect(page.getByText("No matching apps")).toBeVisible();
+
+    await filter.fill("");
+    await page.getByLabel("Sort apps by").selectOption("climbing");
+    await expect(groupedRows(page)).toHaveCount(5);
+
+    const copyBtn = page.getByRole("button", { name: "Copy summary" });
+    await expect(copyBtn).toBeVisible();
+  });
+
+  test("Waterline keyboard scrubbing shows and dismisses the readout pill", async ({ page }) => {
+    await openHome(page);
+    const chart = page.getByRole("img", { name: /System memory waterline/ });
+    await chart.focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(page.getByTestId("waterline-scrub-readout")).toBeVisible();
+    await expect(page.getByTestId("waterline-scrub-readout")).toContainText("Free RAM");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("waterline-scrub-readout")).toHaveCount(0);
+  });
+
+  test("Commit limit advisor appears only when commit >= 85% with free physical RAM", async ({ page }) => {
+    await openHome(page, HEALTHY);
+    await expect(page.getByRole("region", { name: "Commit limit advisor" })).toHaveCount(0);
+
+    await openHome(page, "/?mockSqueeze=1&skipOnboarding=1");
+    const advisor = page.getByRole("region", { name: "Commit limit advisor" });
+    await expect(advisor).toBeVisible();
+    await expect(advisor).toContainText("90%");
+    await expect(advisor).toContainText("Out of memory");
+  });
 });
 
 // ------------------------------------------------------------- flagged state

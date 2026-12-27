@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { Waves } from "lucide-react";
 import type { HistoryRange, SystemHistory } from "../bindings";
 import { formatBytes, formatTimeLabel } from "../lib/format";
@@ -24,8 +24,13 @@ export function Waterline({ highWaterCommit = 0, refreshToken, paused = false }:
   const [range, setRange] = useState<WaterlineRange>("1h");
   const [history, setHistory] = useState<SystemHistory | null>(null);
   const [loading, setLoading] = useState(true);
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const gradientId = useId();
   const prevRangeRef = useRef<WaterlineRange>(range);
+
+  useEffect(() => {
+    setActiveIndex(null);
+  }, [range]);
 
   useEffect(() => {
     let active = true;
@@ -62,6 +67,7 @@ export function Waterline({ highWaterCommit = 0, refreshToken, paused = false }:
         maxVal: 1,
         linePath: "",
         areaPath: "",
+        coords: [] as Array<{ x: number; y: number }>,
         lastCoord: null as { x: number; y: number } | null,
         hwmY: 20,
         startLabel: "",
@@ -125,6 +131,7 @@ export function Waterline({ highWaterCommit = 0, refreshToken, paused = false }:
       maxVal,
       linePath,
       areaPath,
+      coords,
       lastCoord,
       hwmY,
       startLabel: formatTimeLabel(points[0].tsUnixS, range),
@@ -133,6 +140,43 @@ export function Waterline({ highWaterCommit = 0, refreshToken, paused = false }:
   }, [history, highWaterCommit, range]);
 
   const points = history?.points ?? [];
+  const activePoint =
+    activeIndex !== null && activeIndex >= 0 && activeIndex < points.length
+      ? points[activeIndex]
+      : null;
+  const activeCoord =
+    activeIndex !== null && activeIndex >= 0 && activeIndex < analysis.coords.length
+      ? analysis.coords[activeIndex]
+      : null;
+
+  const handlePointerMove = (event: PointerEvent<SVGSVGElement>) => {
+    if (points.length === 0) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const svgX = ((event.clientX - rect.left) / rect.width) * 640;
+    const norm = Math.min(1, Math.max(0, (svgX - 12) / (640 - 24)));
+    const idx =
+      points.length === 1 ? 0 : Math.round(norm * (points.length - 1));
+    setActiveIndex(idx);
+  };
+
+  const handleChartKeyDown = (event: KeyboardEvent<SVGSVGElement>) => {
+    if (points.length === 0) return;
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      setActiveIndex((prev) =>
+        prev === null ? points.length - 1 : Math.max(0, prev - 1),
+      );
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      setActiveIndex((prev) =>
+        prev === null ? 0 : Math.min(points.length - 1, prev + 1),
+      );
+    } else if (event.key === "Escape" && activeIndex !== null) {
+      event.stopPropagation();
+      setActiveIndex(null);
+    }
+  };
 
   return (
     <section className="surface-solid p-5" aria-label="System memory waterline">
@@ -173,8 +217,13 @@ export function Waterline({ highWaterCommit = 0, refreshToken, paused = false }:
               width="100%"
               height="148"
               role="img"
+              tabIndex={0}
               aria-label={`System memory waterline over ${range}. ${analysis.summary}`}
-              className="block h-[148px] w-full overflow-hidden"
+              className="block h-[148px] w-full cursor-crosshair overflow-hidden rounded-lg"
+              onPointerMove={handlePointerMove}
+              onPointerLeave={() => setActiveIndex(null)}
+              onBlur={() => setActiveIndex(null)}
+              onKeyDown={handleChartKeyDown}
             >
               <defs>
                 <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
@@ -246,8 +295,21 @@ export function Waterline({ highWaterCommit = 0, refreshToken, paused = false }:
                   strokeLinejoin="round"
                   className="waterline-draw"
                 />
+                {!paused ? (
+                  <path
+                    key={`glint-${range}-${String(refreshToken ?? "")}`}
+                    d={analysis.linePath}
+                    pathLength={1}
+                    fill="none"
+                    stroke="var(--text-1)"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="waterline-crest-glint"
+                  />
+                ) : null}
                 {!paused && analysis.lastCoord ? (
-                  <g>
+                  <g className="tide-beacon-dot">
                     <circle
                       cx={analysis.lastCoord.x}
                       cy={analysis.lastCoord.y}
@@ -266,7 +328,49 @@ export function Waterline({ highWaterCommit = 0, refreshToken, paused = false }:
                   </g>
                 ) : null}
               </g>
+              {activeCoord ? (
+                <g pointerEvents="none">
+                  <line
+                    x1={activeCoord.x}
+                    y1="12"
+                    x2={activeCoord.x}
+                    y2="132"
+                    stroke="var(--line-hi)"
+                    strokeWidth="1.25"
+                    strokeDasharray="3 3"
+                  />
+                  <circle
+                    cx={activeCoord.x}
+                    cy={activeCoord.y}
+                    r="4.5"
+                    fill="var(--ink-0)"
+                    stroke="var(--tide)"
+                    strokeWidth="2"
+                  />
+                </g>
+              ) : null}
             </svg>
+
+            {activePoint ? (
+              <div
+                className="tabular-nums mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs"
+                style={{
+                  backgroundColor: "var(--ink-1)",
+                  borderColor: "var(--line-hi)",
+                  color: "var(--text-1)",
+                }}
+                aria-live="polite"
+                data-testid="waterline-scrub-readout"
+              >
+                <span style={{ color: "var(--tide)" }}>
+                  {formatTimeLabel(activePoint.tsUnixS, range)}
+                </span>
+                <span>
+                  Commit {formatBytes(activePoint.commitTotal)} · Free RAM{" "}
+                  {formatBytes(activePoint.physAvail)}
+                </span>
+              </div>
+            ) : null}
 
             <div
               className="tabular-nums mt-1 flex items-center justify-between text-xs"

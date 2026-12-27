@@ -164,6 +164,104 @@ body::before {
   transform: scale(0.98);
 }
 
+.brand-wave-flow {
+  will-change: transform;
+  animation: tidemark-wave-flow 7s linear infinite;
+}
+
+.brand-wave-flow-flagged {
+  will-change: transform;
+  animation: tidemark-wave-flow 4.5s linear infinite;
+}
+
+.live-dot-ring {
+  transform-origin: center;
+  animation: tidemark-dot-ping 2.6s var(--ease-water) infinite;
+}
+
+.sparkline-learning-march {
+  animation: tidemark-dash-march 1.6s linear infinite;
+}
+
+.waterline-crest-glint {
+  stroke-dasharray: 0.16 1;
+  stroke-dashoffset: 1;
+  opacity: 0;
+  animation: tidemark-crest-glint 1.1s var(--ease-water) 1;
+}
+
+.tide-beacon-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: tidemark-beacon-bob 3.2s ease-in-out infinite;
+}
+
+.nav-gear-icon {
+  transition: transform 220ms var(--ease);
+}
+
+.group:hover .nav-gear-icon,
+.group:focus-visible .nav-gear-icon {
+  transform: rotate(30deg);
+}
+
+@keyframes tidemark-wave-flow {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-24px, 0, 0);
+  }
+}
+
+@keyframes tidemark-dot-ping {
+  0% {
+    opacity: 0.65;
+    transform: scale(1);
+  }
+  75%,
+  100% {
+    opacity: 0;
+    transform: scale(2.2);
+  }
+}
+
+@keyframes tidemark-dash-march {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -10;
+  }
+}
+
+@keyframes tidemark-crest-glint {
+  0% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.9;
+  }
+  82% {
+    opacity: 0.6;
+  }
+  100% {
+    stroke-dashoffset: -0.2;
+    opacity: 0;
+  }
+}
+
+@keyframes tidemark-beacon-bob {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-1.2px);
+  }
+}
+
 @keyframes tidemark-draw {
   from {
     stroke-dashoffset: 1;
