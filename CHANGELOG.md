@@ -12,6 +12,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `winget` package submission (`DTA563.Tidemark`) updates after signed release verification.
 - Graceful user-confirmed window close (`WM_CLOSE`) in `v1.1`.
 
+## [0.1.3] - 2026-12-27
+
+### Added
+- **1-Hour Growth Deltas, Personal Baselines & Startup Impact (`ra-core`, `ra-store`, `ra-platform`, `ra-app`, `ui`):**
+  - Added compact 1-hour commit growth delta (`· +450 MB` / `· -140 MB`) right next to each app's trend badge in the Home table.
+  - Added `"Compared to your normal"` personal baseline readout on `AppDetailView` using 3–14 days of median commit history from local SQLite.
+  - Added collapsible `Startup impact` panel on Home inspecting standard-user startup entries (`HKCU\Run`, `HKLM\Run`, and Startup folder) matched to live running processes.
+- **Anonymized Diagnostics Export, Quiet Alert Chime & Weekly Summary (`ra-platform`, `ra-app`, `ui`):**
+  - Added `Export diagnostics` button in Settings → Data backed by native `IFileSaveDialog`, producing a scrubbed report (version, OS, config, memory totals, app basenames, and redacted `crash.log` tail — zero paths or usernames).
+  - Added opt-in (off by default) `Quiet alert sound` (`MessageBeep` for high-confidence leak alerts) and `Weekly local summary` calm digest toast, both respecting quiet/fullscreen mode.
+- **Living Instrument Motion & Stand-Out UX (`ra-core`, `ra-app`, `ui`):**
+  - Replaced synthetic sparklines with bounded 12-point real commit history ring buffers seeded from local SQLite.
+  - Added interactive pointer & keyboard chart scrubbing crosshairs (`ArrowLeft` / `ArrowRight` / `Esc`) on `Waterline` and `AppDetailView`.
+  - Added `Commit limit advisor` explaining Windows "Out of memory" squeezes when commit exceeds 85% while physical RAM remains free.
+  - Added instant app search filter, sort selector (`Memory` / `Commit` / `Climbing`), and privacy-safe one-click `"Copy summary"` Markdown snapshots.
+  - Added GPU-composited living animations (porthole flowing water wave, live status pulse, Waterline crest glint, beacon bob, marching learning sparklines, sliding nav rail pill, and 320 ms numeric tweening) — automatically paused when unfocused, hidden, or under `prefers-reduced-motion`.
+- **SEO / GEO / AEO & Trust Surface (`site`, `.github/workflows/pages.yml`, `README.md`):**
+  - Added GitHub Pages deployment workflow for `site/`, `llms.txt`, `llms-full.txt`, `.well-known/security.txt`, `guide.html` (answer-first guide + 5-tool comparison table), `og-card.png` (1200×630), refreshed UI screenshots, Microsoft Store primary CTA (`9PLLDZL4ZLJ3`), and measured live footprint receipts.
+
+### Fixed
+- **Silent MSIX Startup (`packaging/msix/AppxManifest.xml`, `ra-platform`, `ra-app`):**
+  - Added `uap10:Parameters="--minimized"` to `<desktop:Extension Category="windows.startupTask">`, isolated WinRT `StartupTask` & `GetActivatedEventArgs()` onto dedicated MTA worker threads, evaluated `start_minimized` before `SingleInstanceGuard` so duplicate silent launches never unhide the window, and cleared stale `HKCU\Run\Tidemark` entries when packaged.
+- **Pinned Title Bar & Settings Reliability (`ra-app`, `ui`):**
+  - Locked app shell to `h-screen overflow-hidden` so `TitleBar` stays pinned at top during scroll with a sticky desktop nav rail.
+  - Wired native `set_effects(None)` / `MicaDark` for `Reduce transparency`, stronger solid high-contrast CSS, native `IFileSaveDialog` CSV export (`export_csv_file`), immediate retention pruning and sensitivity re-evaluation inside `Engine::set_settings`, `settingsVersionRef` stale-fetch guard, `formatIpcError` string-error handling, and debounced retention saves flushed on blur/Enter/unmount.
+
 ## [0.1.2] - 2026-12-21
 
 ### Fixed
