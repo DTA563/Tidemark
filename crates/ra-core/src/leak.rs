@@ -324,7 +324,7 @@ fn coarse_bucket_monotonicity(segment: &[LeakSample], noise_tol_bytes: u64) -> O
         }
     }
 
-    (total_pairs > 0).then(|| (non_decreasing as f64) / (total_pairs as f64))
+    (total_pairs > 0).then_some((non_decreasing as f64) / (total_pairs as f64))
 }
 
 fn tail_slope_bph(segment: &[LeakSample]) -> f64 {
