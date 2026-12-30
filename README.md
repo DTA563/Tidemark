@@ -53,9 +53,13 @@ Always verify `SHA256SUMS.txt` before running a downloaded binary (see [`SECURIT
 
 Official signed Windows releases use free code signing provided by [SignPath.io](https://signpath.io), with a certificate by [SignPath Foundation](https://signpath.org) (pending enrollment; see our [`Code Signing Policy`](SECURITY.md#code-signing-policy)).
 
-### `winget` (Manifest Submitted)
+### `winget` (Available Now)
 
-- Package ID `DTA563.Tidemark` is submitted via [`microsoft/winget-pkgs#497319`](https://github.com/microsoft/winget-pkgs/pull/497319) and awaiting volunteer moderator review.
+```powershell
+winget install DTA563.Tidemark
+```
+
+- Package ID: `DTA563.Tidemark` (initial acceptance in [`microsoft/winget-pkgs#497319`](https://github.com/microsoft/winget-pkgs/pull/497319); `0.1.3` update tracked in [`microsoft/winget-pkgs#522511`](https://github.com/microsoft/winget-pkgs/pull/522511)).
 
 ### Website & Memory Leak Guide
 

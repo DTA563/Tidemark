@@ -8,6 +8,7 @@
 
 - **Website:** https://dta563.github.io/Tidemark/
 - **Microsoft Store:** https://apps.microsoft.com/detail/9PLLDZL4ZLJ3 (Store ID `9PLLDZL4ZLJ3`, Package Family Name `DavidAbe.TidemarkMemoryAdvisor_247hmsaypab3a`)
+- **WinGet:** `winget install DTA563.Tidemark` (Package ID `DTA563.Tidemark`)
 - **GitHub Repository:** https://github.com/DTA563/Tidemark
 - **GitHub Releases:** https://github.com/DTA563/Tidemark/releases
 - **Diagnostic Guide & Comparison:** https://dta563.github.io/Tidemark/guide.html
